@@ -285,7 +285,11 @@ class AJCore_RA_Esign {
 			'stripeCustomerId'     => (string) $row->stripe_customer_id,
 			'customerName'         => (string) $row->customer_name,
 			'status'               => (string) $row->status,
-			'recipients'           => $row->recipients ? json_decode( (string) $row->recipients, true ) : array(),
+			'recipients'           => $this->fill_completed_recipients(
+				$row->recipients ? json_decode( (string) $row->recipients, true ) : array(),
+				preg_replace( '/^deleted:/', '', (string) $row->status ),
+				(string) $row->completed_at
+			),
 			'documentUrl'          => (string) $row->document_url,
 			'sentAt'               => (string) $row->sent_at,
 			'completedAt'          => (string) $row->completed_at,
@@ -472,6 +476,26 @@ class AJCore_RA_Esign {
 		return array( 'connected' => true, 'email' => isset( $me['email'] ) ? (string) $me['email'] : '', 'mode' => 'personal' );
 	}
 
+	/** A completed BreezeDoc document means every party signed. BreezeDoc does not always put a
+	 *  per-recipient signed time on the recipient objects, so a completed document's recipients
+	 *  get the document's completed time; otherwise AJOps shows 0/N signed on finished documents. */
+	private function fill_completed_recipients( $recipients, $status, $completed_at ) {
+		if ( ! is_array( $recipients ) ) {
+			return array();
+		}
+		if ( 'completed' !== $status ) {
+			return $recipients;
+		}
+		$when = '' !== (string) $completed_at ? (string) $completed_at : 'completed';
+		foreach ( $recipients as &$r ) {
+			if ( is_array( $r ) && empty( $r['completedAt'] ) ) {
+				$r['completedAt'] = $when;
+			}
+		}
+		unset( $r );
+		return $recipients;
+	}
+
 	/** Normalizes a BreezeDoc Recipient array into the shape both frontends expect. */
 	private function breezedoc_map_recipients( $raw_recipients ) {
 		$recipients = array();
@@ -484,7 +508,7 @@ class AJCore_RA_Esign {
 				'party'       => (int) ( $r['party'] ?? $r['number'] ?? $r['index'] ?? ( $i + 1 ) ),
 				'name'        => isset( $r['name'] ) ? (string) $r['name'] : '',
 				'email'       => isset( $r['email'] ) ? (string) $r['email'] : '',
-				'completedAt' => (string) ( $r['completed_at'] ?? $r['signed_at'] ?? '' ),
+				'completedAt' => (string) ( $r['completed_at'] ?? $r['signed_at'] ?? ( in_array( strtolower( (string) ( $r['status'] ?? '' ) ), array( 'completed', 'signed' ), true ) ? ( $r['updated_at'] ?? 'completed' ) : '' ) ),
 				'viewedAt'    => (string) ( $r['opened_at'] ?? $r['viewed_at'] ?? '' ),
 			);
 		}
@@ -645,7 +669,7 @@ class AJCore_RA_Esign {
 			'status'       => $status,
 			'completed_at' => $completed,
 			'url'          => $url,
-			'recipients'   => $this->breezedoc_map_recipients( $doc['recipients'] ?? array() ),
+			'recipients'   => $this->fill_completed_recipients( $this->breezedoc_map_recipients( $doc['recipients'] ?? array() ), $status, $completed ),
 			'title'        => (string) ( $doc['title'] ?? '' ),
 		);
 	}
@@ -664,7 +688,7 @@ class AJCore_RA_Esign {
 			'status'       => '' !== $completed ? 'completed' : ( $was_sent ? 'sent' : 'draft' ),
 			'completed_at' => $completed,
 			'url'          => ! empty( $doc['slug'] ) ? 'https://breezedoc.com/documents/' . $doc['slug'] : '',
-			'recipients'   => $this->breezedoc_map_recipients( $doc['recipients'] ?? array() ),
+			'recipients'   => $this->fill_completed_recipients( $this->breezedoc_map_recipients( $doc['recipients'] ?? array() ), '' !== $completed ? 'completed' : '', $completed ),
 			'title'        => (string) ( $doc['title'] ?? '' ),
 		);
 	}
@@ -977,7 +1001,7 @@ class AJCore_RA_Esign {
 			}
 			$completed_at = ! empty( $document['completed_at'] ) ? gmdate( 'Y-m-d H:i:s', strtotime( (string) $document['completed_at'] ) ) : '';
 			$status       = '' !== $completed_at ? 'completed' : 'sent';
-			$recipients   = $this->breezedoc_map_recipients( $document['recipients'] ?? array() );
+			$recipients   = $this->fill_completed_recipients( $this->breezedoc_map_recipients( $document['recipients'] ?? array() ), $status, $completed_at );
 			$url          = '';
 		}
 
