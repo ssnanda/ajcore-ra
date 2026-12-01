@@ -31,6 +31,11 @@ class AJCore_RA_Esign {
 	const TPL_OPTION     = 'ajcore_ra_esign_templates'; // AJCore-native templates (PDF + signer roles + signature page)
 	const BUNDLED_OPTION = 'ajcore_ra_esign_bundled_forms'; // id => installed manifest rev (keeps deleted bundled forms deleted)
 	const SIGNED_DONE_ROW = 'ajcore_breezedoc_signed_done'; // documents whose signed copy was already emailed / filed
+	const SIGNED_FILED_ROW = 'ajcore_breezedoc_signed_filed'; // documents whose signed copy is saved in the customer's portal Files
+	const SIGNED_FILE_CATEGORY = 'Signed Agreements';
+
+	/** @var string[]|null Cached SIGNED_FILED_ROW for one request (format_esign_document_row runs per row). */
+	private $filed_ids = null;
 
 	/** @var array<string,callable> */
 	private $kit;
@@ -293,6 +298,7 @@ class AJCore_RA_Esign {
 			'documentUrl'          => (string) $row->document_url,
 			'sentAt'               => (string) $row->sent_at,
 			'completedAt'          => (string) $row->completed_at,
+			'filedToCustomer'      => in_array( (string) $row->breezedoc_document_id, $this->filed_doc_ids(), true ),
 			'lastCheckedAt'        => (string) $row->last_checked_at,
 			'createdAt'            => (string) $row->created_at,
 			'updatedAt'            => (string) $row->updated_at,
@@ -1041,6 +1047,13 @@ class AJCore_RA_Esign {
 		}
 		if ( 'preview' === $action ) {
 			return $this->esign_preview( $row );
+		}
+		if ( 'file' === $action ) {
+			$filed = $this->file_signed_copy( $row );
+			if ( is_wp_error( $filed ) ) {
+				return $filed;
+			}
+			return $this->format_esign_document_row( $this->get_esign_row( (int) $row->id ) );
 		}
 		$doc_id = (string) $row->breezedoc_document_id;
 		if ( 0 !== strpos( $doc_id, 'doc_' ) ) {
@@ -3040,6 +3053,132 @@ $types = array( 'signature', 'initials', 'text', 'email', 'date', 'checkbox', 'l
 		}
 	}
 
+	/** Breezedoc document ids whose signed copy is already in the customer's portal Files. */
+	private function filed_doc_ids() {
+		if ( null === $this->filed_ids ) {
+			$this->filed_ids = $this->id_list( self::SIGNED_FILED_ROW );
+		}
+		return $this->filed_ids;
+	}
+
+	/** Downloads a BreezeDoc file URL into $dir; returns the local path, or '' when it is not a PDF. */
+	private function download_pdf_to( $url, $dir, $name ) {
+		if ( '' === (string) $url ) {
+			return '';
+		}
+		$resp = wp_remote_get( $url, array( 'timeout' => 40 ) );
+		if ( is_wp_error( $resp ) || 200 !== (int) wp_remote_retrieve_response_code( $resp ) || 0 !== strpos( wp_remote_retrieve_body( $resp ), '%PDF' ) ) {
+			return '';
+		}
+		$path = trailingslashit( $dir ) . $name;
+		file_put_contents( $path, wp_remote_retrieve_body( $resp ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		return $path;
+	}
+
+	/**
+	 * Saves a completed document's signed PDF, plus BreezeDoc's signing certificate when it has one,
+	 * in the linked customer's portal Files (category Signed Agreements, shared with the customer).
+	 * Used by the per-row "Save to Files" action, the backfill, and on_completed(). Marked only after
+	 * the upload succeeds, so a failed attempt can simply be retried; a saved document is never re-filed.
+	 *
+	 * @return array{filed:int,already:bool}|WP_Error
+	 */
+	private function file_signed_copy( $row, $check_status = true ) {
+		$doc_id = (string) $row->breezedoc_document_id;
+		if ( in_array( $doc_id, $this->filed_doc_ids(), true ) ) {
+			return array( 'filed' => 0, 'already' => true );
+		}
+		if ( 0 !== strpos( $doc_id, 'doc_' ) ) {
+			return new WP_Error( 'legacy_document', __( 'This document was sent with the old BreezeDoc Personal token, so its signed PDF cannot be downloaded through the API. Download it in BreezeDoc and upload it with Add Files on the customer page.', 'ajcore-ra' ), array( 'status' => 400 ) );
+		}
+		if ( $check_status && 'completed' !== preg_replace( '/^deleted:/', '', (string) $row->status ) ) {
+			return new WP_Error( 'not_signed_yet', __( 'Only fully signed documents can be saved to customer Files.', 'ajcore-ra' ), array( 'status' => 400 ) );
+		}
+		if ( '' === (string) $row->stripe_customer_id ) {
+			return new WP_Error( 'no_customer', __( 'Link this document to a customer first.', 'ajcore-ra' ), array( 'status' => 400 ) );
+		}
+		if ( ! self::admin() ) {
+			return new WP_Error( 'ajcore_unavailable', __( 'AJCore file storage is unavailable.', 'ajcore-ra' ), array( 'status' => 500 ) );
+		}
+		$dl = $this->breezedoc_api_request( 'GET', '/v1/documents/' . rawurlencode( $doc_id ) . '/download' );
+		if ( is_wp_error( $dl ) ) {
+			return $dl;
+		}
+		$dir = trailingslashit( get_temp_dir() ) . 'ajra-' . wp_generate_password( 8, false );
+		if ( ! wp_mkdir_p( $dir ) ) {
+			return new WP_Error( 'temp_dir', __( 'Could not create a temporary folder for the download.', 'ajcore-ra' ), array( 'status' => 500 ) );
+		}
+		$base  = preg_replace( '/\.pdf$/i', '', sanitize_file_name( '' !== (string) $row->template_title ? (string) $row->template_title : 'signed-document' ) );
+		$pdf   = $this->download_pdf_to( (string) ( $dl['url'] ?? $dl['pdf_url'] ?? $dl['download_url'] ?? '' ), $dir, $base . ' - signed.pdf' );
+		$cert  = $this->download_pdf_to( (string) ( $dl['certificate_url'] ?? $dl['certificate'] ?? '' ), $dir, $base . ' - signing certificate.pdf' );
+		if ( '' === $pdf ) {
+			return new WP_Error( 'download_failed', __( 'BreezeDoc did not return the signed PDF. Try again in a minute.', 'ajcore-ra' ), array( 'status' => 502 ) );
+		}
+		$filed = 0;
+		foreach ( array_filter( array( $pdf, $cert ) ) as $path ) {
+			$copy = wp_tempnam( basename( $path ) );
+			copy( $path, $copy );
+			$result = self::admin()->upload_files_for_portal_customer(
+				$row->stripe_customer_id,
+				array( 'name' => basename( $path ), 'type' => 'application/pdf', 'tmp_name' => $copy, 'error' => UPLOAD_ERR_OK, 'size' => filesize( $copy ) ),
+				self::SIGNED_FILE_CATEGORY,
+				''
+			);
+			if ( file_exists( $copy ) ) {
+				unlink( $copy ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+			}
+			if ( is_wp_error( $result ) ) {
+				if ( $path === $pdf ) {
+					return $result; // the signed PDF itself failed: leave unmarked so it can be retried
+				}
+				continue; // certificate is optional
+			}
+			$filed += (int) $result;
+		}
+		foreach ( array_filter( array( $pdf, $cert ) ) as $path ) {
+			if ( file_exists( $path ) ) {
+				unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+			}
+		}
+		@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$this->add_ids( self::SIGNED_FILED_ROW, array( $doc_id ) );
+		$this->filed_ids = null;
+		return array( 'filed' => $filed, 'already' => false );
+	}
+
+	/**
+	 * Backfill: files every completed, customer-linked Team-API document not saved yet, 10 per call
+	 * (each one is a BreezeDoc download + upload). Call again with next_after until done.
+	 */
+	public function file_all_signed_copies( $after_id = 0 ) {
+		if ( ! $this->ensure_esign_documents_table() ) {
+			return new WP_Error( 'no_table', __( 'E-Signatures log table could not be created.', 'ajcore-ra' ) );
+		}
+		$pdb    = $this->get_pdb();
+		$table  = $this->get_esign_documents_table();
+		$rows   = $pdb->get_results( $pdb->prepare( "SELECT * FROM `{$table}` WHERE status = 'completed' AND stripe_customer_id <> '' AND breezedoc_document_id LIKE 'doc\_%%' AND id > %d ORDER BY id ASC LIMIT 10", absint( $after_id ) ) );
+		$counts = array( 'checked' => 0, 'filed' => 0, 'already' => 0, 'failed' => array(), 'next_after' => 0, 'done' => count( $rows ) < 10 );
+		foreach ( $rows as $row ) {
+			$counts['checked']++;
+			$counts['next_after'] = (int) $row->id;
+			$result               = $this->file_signed_copy( $row );
+			if ( is_wp_error( $result ) ) {
+				if ( 429 === (int) ( $result->get_error_data()['status'] ?? 0 ) ) {
+					$counts['next_after'] = max( 0, (int) $row->id - 1 );
+					$counts['done']       = false;
+					$counts['wait']       = 30;
+					return $counts;
+				}
+				$counts['failed'][] = array( 'id' => (int) $row->id, 'title' => (string) $row->template_title, 'error' => $result->get_error_message() );
+			} elseif ( $result['already'] ) {
+				$counts['already']++;
+			} else {
+				$counts['filed']++;
+			}
+		}
+		return $counts;
+	}
+
 	/**
 	 * Runs once when a refresh sees a Team-API document become completed (never for imported history):
 	 * downloads the signed PDF, optionally files it in the customer's portal Files, and optionally emails
@@ -3060,6 +3199,13 @@ $types = array( 'signature', 'initials', 'text', 'email', 'date', 'checkbox', 'l
 		}
 		$this->add_ids( self::SIGNED_DONE_ROW, array( $doc_id ) ); // mark first: a failure must never re-send
 
+		if ( $file ) {
+			$this->file_signed_copy( $row, false ); // $row is the pre-refresh row, so skip its status check
+		}
+		if ( 'off' === $mode ) {
+			return;
+		}
+
 		$dl = $this->breezedoc_api_request( 'GET', '/v1/documents/' . rawurlencode( $doc_id ) . '/download' );
 		if ( is_wp_error( $dl ) ) {
 			return;
@@ -3074,20 +3220,6 @@ $types = array( 'signature', 'initials', 'text', 'email', 'date', 'checkbox', 'l
 				$name = preg_replace( '/\.pdf$/i', '', $name ) . ' - signed.pdf';
 				$pdf  = $dir . '/' . $name;
 				file_put_contents( $pdf, wp_remote_retrieve_body( $resp ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-			}
-		}
-
-		if ( $file && '' !== $pdf && '' !== (string) $row->stripe_customer_id && self::admin() ) {
-			$copy = wp_tempnam( basename( $pdf ) );
-			copy( $pdf, $copy );
-			self::admin()->upload_files_for_portal_customer(
-				$row->stripe_customer_id,
-				array( 'name' => basename( $pdf ), 'type' => 'application/pdf', 'tmp_name' => $copy, 'error' => UPLOAD_ERR_OK, 'size' => filesize( $copy ) ),
-				'Others',
-				''
-			);
-			if ( file_exists( $copy ) ) {
-				unlink( $copy ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
 			}
 		}
 
@@ -3722,6 +3854,8 @@ $types = array( 'signature', 'initials', 'text', 'email', 'date', 'checkbox', 'l
 		$catalog[] = $e( 'POST', '/ops/esign/import', 'Imports historical BreezeDoc team documents into the local log (cursor, include_unmatched). Only documents whose signer email matches a portal customer unless include_unmatched. Team API key only.' );
 		$catalog[] = $e( 'POST', '/ops/esign/documents/{id}/refresh', 'Re-reads one document\'s status from BreezeDoc.' );
 		$catalog[] = $e( 'POST', '/ops/esign/documents/{id}/remind', 'Reminds unsigned recipients (BreezeDoc allows once per 24 hours). Team API key only.' );
+		$catalog[] = $e( 'POST', '/ops/esign/documents/{id}/file', 'Saves the signed PDF (and certificate) of a completed, customer-linked document in that customer\'s portal Files under Signed Agreements. Team API key only; skipped when already saved.' );
+		$catalog[] = $e( 'POST', '/ops/esign/documents/file-signed', 'Backfill: saves the signed copy of every completed, customer-linked Team-API document not saved yet (after_id, 10 per call).' );
 		$catalog[] = $e( 'POST', '/ops/esign/documents/{id}/cancel', 'Cancels a sent document so it can no longer be signed. Team API key only.' );
 		$catalog[] = $e( 'GET', '/ops/esign/documents/{id}/download', 'Short-lived (15 min) signed URL for the completed PDF and certificate. Team API key only.' );
 		$catalog[] = $e( 'GET', '/ops/esign/documents/{id}/preview', 'What can be shown for a document: signed-PDF link (team documents once completed), page images if BreezeDoc returns any (personal documents), else the BreezeDoc viewer URL.' );
@@ -3744,7 +3878,7 @@ $types = array( 'signature', 'initials', 'text', 'email', 'date', 'checkbox', 'l
 		$id_re  = '(?P<id>\d+)';
 		$tpl_re = '(?P<id>[A-Za-z0-9_]+)';
 		$act_ro = '(?P<action>download|events|preview|sent-file)';
-		$act_rw = '(?P<action>refresh|remind|cancel)';
+		$act_rw = '(?P<action>refresh|remind|cancel|file)';
 		$r      = WP_REST_Server::READABLE;
 
 		// Same handlers under /ops/esign/* (AJOps, ops JWT auth) and /esign/* (WP-admin, cookie auth).
@@ -3775,6 +3909,7 @@ $types = array( 'signature', 'initials', 'text', 'email', 'date', 'checkbox', 'l
 				'/documents/delete'          => array( 'POST', 'rest_delete_documents' ),
 				'/documents/restore-rows'    => array( 'POST', 'rest_restore_rows' ),
 				'/documents/purge'           => array( 'POST', 'rest_purge_documents' ),
+				'/documents/file-signed'     => array( 'POST', 'rest_file_signed' ),
 				'/diagnose'                  => array( $r, 'rest_diagnose' ),
 				'/documents/' . $id_re . '/' . $act_rw => array( 'POST', 'rest_document_action' ),
 				'/documents/' . $id_re . '/' . $act_ro => array( $r, 'rest_document_action' ),
@@ -4084,6 +4219,10 @@ $types = array( 'signature', 'initials', 'text', 'email', 'date', 'checkbox', 'l
 
 	public function rest_link( WP_REST_Request $request ) {
 		return $this->rest_result( $this->link_documents( (int) $request->get_param( 'after_id' ) ) );
+	}
+
+	public function rest_file_signed( WP_REST_Request $request ) {
+		return $this->rest_result( $this->file_all_signed_copies( (int) $request->get_param( 'after_id' ) ) );
 	}
 
 	public function rest_diagnose() {
