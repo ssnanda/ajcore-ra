@@ -524,6 +524,7 @@ class AJCore_RA_Suite_Sync {
 			$end  = (string) $r['contract_end_date'];
 			$days = $end ? (int) floor( ( strtotime( $end ) - $today ) / DAY_IN_SECONDS ) : null;
 			$out[] = array(
+				'service_id'    => (string) $r['local_service_id'],
 				'customer_id'   => (string) $r['local_customer_id'],
 				'customer_name' => (string) $r['customer_name'],
 				'suite'         => trim( preg_replace( '/^Suite\s+|\s+Lease$/i', '', (string) $r['service_name'] ) ),
@@ -537,6 +538,11 @@ class AJCore_RA_Suite_Sync {
 			);
 		}
 		return $out;
+	}
+
+	/** Tracked Rentec leases (same rows as /ops/suite-leases) for other RA features, e.g. Telephony. */
+	public static function lease_rows() {
+		return self::leases();
 	}
 
 	public static function rest_leases() {

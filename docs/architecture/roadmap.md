@@ -1,6 +1,6 @@
 # AJCore ecosystem roadmap
 
-Last updated: 2026-11-19. Numbers are stable; do not renumber.
+Last updated: 2026-12-05. Numbers are stable; do not renumber.
 
 ## Architecture (decided)
 
@@ -60,6 +60,22 @@ Open questions for 12/13: exact HOA steps, who sees what (do owners see requests
 18. [ ] Build the HOA AJOps module.
 19. [ ] E-Sign Virtual Office agreement: expose active subscription merge fields, prepare the supplied agreement as an unsigned reusable PDF form, then package and verify it after the canonical plugin change is deployed.
 20. [ ] E-Sign Registered Agent PDF forms: inventory, map fields, package as built-in forms, and verify after item 19 passes.
+
+## Phase 4: Telephony Management
+
+Requirements: `ajcore/docs/architecture/telephony-management.md`. M001 plan: `ajcore/docs/architecture/telephony-m001-plan.md`.
+Placement (decided 2026-12-05): the generic engine is in AJCore (accounts, sync, inventory, settings, billing, assignments, offboarding engine). Suite/lease associations, lease-triggered offboarding and the lease recheck are in AJCore-RA through filters. The UI is an AJOps `telephony` module. AJPhone stays separate until M010.
+
+21. [ ] M001: Zoom Phone management, billing, tenant/lease associations, offboarding (code complete 2026-12-05 in AJCore `modules/telephony`, RA `class-ra-telephony.php` and AJOps; untested)
+22. [ ] M002: expanded Zoom administration (bulk, config history, porting, webhooks, dependencies)
+23. [ ] M003: physical phone inventory and network discovery
+24. [ ] M004: device provisioning and firmware (OBi200 first)
+25. [ ] M005: Google Voice Business
+26. [ ] M006: Google Voice Personal (three accounts, mostly manual)
+27. [ ] M007: Twilio
+28. [ ] M008: Asterisk / FreePBX
+29. [ ] M009: unified cross-provider management
+30. [ ] M010: evaluate AJPhone integration
 
 ## Notes
 
