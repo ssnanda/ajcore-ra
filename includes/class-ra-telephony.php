@@ -36,6 +36,9 @@ class AJCore_RA_Telephony {
 			'property'   => self::property(),
 			'suite'      => $l['suite'],
 			'lease_end'  => $l['lease_end'],
+			'days_left'  => null === $l['days_left'] ? null : (int) $l['days_left'],
+			'status'     => isset( $l['status'] ) ? (string) $l['status'] : '',
+			'active'     => self::active( $l ),
 			'label'      => 'Suite ' . $l['suite'] . ' lease' . ( $l['lease_end'] ? ' (ends ' . $l['lease_end'] . ')' : '' ),
 		);
 	}
