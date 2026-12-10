@@ -685,6 +685,52 @@ class AJCore_RA_Rentec {
 		return ( $parts['scheme'] ?? 'https' ) . '://' . ( $parts['host'] ?? '' ) . ( $parts['path'] ?? '' ) . ( $query ? '?' . http_build_query( $query ) : '' );
 	}
 
+	/** "6513 Quarterbridge Lane, Charlotte, NC" -> "6513 Quarterbridge Ln" (street only, USPS suffixes, no periods). */
+	private static function short_street( $address ) {
+		$street = trim( explode( ',', (string) $address )[0] );
+		$map    = array( 'Lane' => 'Ln', 'Drive' => 'Dr', 'Place' => 'Pl', 'Street' => 'St', 'Avenue' => 'Ave', 'Road' => 'Rd', 'Court' => 'Ct', 'Circle' => 'Cir', 'Boulevard' => 'Blvd', 'Trace' => 'Trce', 'Springs' => 'Spgs', 'Parkway' => 'Pkwy', 'Terrace' => 'Ter', 'Highway' => 'Hwy', 'Acres' => 'Acres', 'View' => 'Vw' );
+		foreach ( $map as $long => $short ) {
+			$street = preg_replace( '/\b' . $long . '\b\.?/i', $short, $street );
+		}
+		return preg_replace( '/\b(Ln|Dr|Pl|St|Ave|Rd|Ct|Cir|Blvd|Trce|Spgs|Pkwy|Ter|Hwy|Vw)\./', '$1', $street );
+	}
+
+	/** "Nicole Graham" -> "N. Graham"; one-word names and companies (LLC, Inc…) stay as they are. */
+	private static function short_person( $name ) {
+		$name  = trim( (string) $name );
+		$parts = preg_split( '/\s+/', $name );
+		if ( count( $parts ) < 2 || preg_match( '/\b(LLC|Inc|Corp|Company|Co|LTD|PLLC)\b\.?/i', $name ) ) {
+			return $name;
+		}
+		return strtoupper( mb_substr( $parts[0], 0, 1 ) ) . '. ' . implode( ' ', array_slice( $parts, 1 ) );
+	}
+
+	/** A URL the background Rentec Sync stores (see rentec_sync_plan / rentec_wo_invoice_urls), so its copy stays current. */
+	private function rentec_url_is_synced( $url ) {
+		$resource = $this->rentec_resource_of( $url );
+		if ( 'transactions' === $resource ) {
+			parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $query );
+			ksort( $query );
+			return array( 'bank_id', 'page' ) === array_keys( $query ) && '1' === (string) $query['page'];
+		}
+		return isset( $this->rentec_sync_plan()[ $resource ] ) || 'work_orders' === $resource;
+	}
+
+	/**
+	 * Each active bank's ledger, page 1 with no dates (Rentec's default: last 12 months): where work-order invoices
+	 * ("WO #" in Memo) are found. Kept by Rentec Sync's wo_invoices step, read by rentec_work_order_expenses.
+	 */
+	private function rentec_wo_invoice_urls( $api_key ) {
+		$banks = $this->cached_rentec_for_ops( $this->rentec_list_url( 'banks' ), $api_key, 600 );
+		$urls  = array();
+		foreach ( is_wp_error( $banks ) ? array() : (array) ( $banks['data'] ?? array() ) as $bank ) {
+			if ( is_array( $bank ) && ! empty( $bank['bank_id'] ) && empty( $bank['archived'] ) ) {
+				$urls[ absint( $bank['bank_id'] ) ] = add_query_arg( array( 'bank_id' => absint( $bank['bank_id'] ), 'page' => 1 ), 'https://secure.rentecdirect.com/api/v3/transactions' );
+			}
+		}
+		return $urls;
+	}
+
 	/** First path segment after /api/v3/ ("transactions/expense" -> "transactions"). */
 	private function rentec_resource_of( $url ) {
 		$path = (string) wp_parse_url( $url, PHP_URL_PATH );
@@ -723,9 +769,14 @@ class AJCore_RA_Rentec {
 	/** GET through the local copy. Falls back to a live call (and stores it) when missing, too old, or bypassed; serves the old copy if Rentec is unreachable. */
 	private function cached_rentec_for_ops( $url, $api_key, $ttl = 0 ) {
 		$row = $this->read_rentec_cache( $url, $api_key );
-		// $ttl (seconds) shortens the general max age for fast-changing lists, e.g. invoices edited or deleted in Rentec.
-		$max_age = $ttl > 0 ? min( (int) $ttl, $this->rentec_cache_max_age() ) : $this->rentec_cache_max_age();
-		if ( $row && ! $this->rentec_bypass_cache && ( time() - strtotime( $row->synced_at . ' UTC' ) ) <= $max_age ) {
+		// Like Stripe: screens read the local copy and never wait on Rentec. Lists the 10-minute Rentec Sync keeps
+		// fresh are served at any age; anything else falls back to the general max age. Rentec is called only when
+		// there is no copy yet, the copy was expired after a write (expire_rentec_cache), or Refresh asked for it.
+		// $ttl is kept for callers but no longer shortens the age.
+		$synced_at = $row ? strtotime( $row->synced_at . ' UTC' ) : 0;
+		$expired   = $row && $synced_at < strtotime( '2001-01-01 UTC' );
+		$fresh     = $row && ( $this->rentec_url_is_synced( $url ) || ( time() - $synced_at ) <= $this->rentec_cache_max_age() );
+		if ( $row && ! $this->rentec_bypass_cache && ! $expired && $fresh ) {
 			$hit = json_decode( $row->body, true );
 			if ( is_array( $hit ) ) {
 				return $hit;
@@ -851,6 +902,8 @@ class AJCore_RA_Rentec {
 		$base                   = 'https://secure.rentecdirect.com/api/v3/';
 		$plan['applications'][] = add_query_arg( 'status', 'Unread', $base . 'applications' );
 		$plan['messages'][]     = add_query_arg( array( 'unread_only' => 'true', 'page_size' => 100 ), $base . 'messages' );
+		// Work-order invoices: every bank's ledger, after 'banks' (the URLs come from the bank list; see sync_rentec_resource).
+		$plan['wo_invoices'] = array();
 		return $plan;
 	}
 
@@ -874,7 +927,8 @@ class AJCore_RA_Rentec {
 			return new WP_Error( 'ajcore_rentec_kind', __( 'Unknown Rentec resource.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
 		$records = 0;
-		foreach ( $plan[ $resource ] as $url ) {
+		$urls    = 'wo_invoices' === $resource ? array_values( $this->rentec_wo_invoice_urls( $api_key ) ) : $plan[ $resource ];
+		foreach ( $urls as $url ) {
 			$body = $this->request_rentec_for_ops( $url, $api_key );
 			if ( is_wp_error( $body ) ) {
 				return $body;
@@ -1671,6 +1725,15 @@ class AJCore_RA_Rentec {
 				}
 			}
 			$wo_expenses = $this->rentec_work_order_expenses( $accounts[ $account ]['key'] );
+			// Files attached to each work order, from the synced files list (an invoice on file = INV).
+			$wo_files   = array();
+			$files_body = $this->cached_rentec_for_ops( $this->rentec_list_url( 'files' ), $accounts[ $account ]['key'] );
+			foreach ( is_wp_error( $files_body ) ? array() : (array) ( $files_body['data'] ?? array() ) as $file ) {
+				$wid = is_array( $file ) ? absint( $file['workorder_id'] ?? 0 ) : 0;
+				if ( $wid ) {
+					$wo_files[ $wid ] = ( $wo_files[ $wid ] ?? 0 ) + 1;
+				}
+			}
 			foreach ( $rows as &$row ) {
 				// Invoice state: Not posted / Unpaid (posted to the Unpaid Invoices bank) / Paid (moved to a real bank).
 				$expense            = $wo_expenses[ (string) ( $row['wo_number'] ?? '' ) ] ?? null;
@@ -1685,6 +1748,12 @@ class AJCore_RA_Rentec {
 				$row['_description'] = sanitize_text_field( (string) ( $row['short_desc'] ?? '' ) );
 				$row['_details']     = sanitize_textarea_field( (string) ( $row['description'] ?? '' ) );
 				$row['_renter_name'] = sanitize_text_field( (string) ( $renters[ absint( $row['renter_id'] ?? 0 ) ] ?? '' ) );
+				// AJOps workflow (WO Status): NEW (nothing on file) → INV (invoice attached to the work order) → UNPD
+				// (expense posted to the Unpaid Invoices bank) → PAID (moved to a real bank in Rentec).
+				$row['_files_count'] = $wo_files[ absint( $row['workorder_id'] ?? 0 ) ] ?? 0;
+				$row['_wo_status']   = $expense ? ( 'Paid' === $expense['status'] ? 'PAID' : 'UNPD' ) : ( $row['_files_count'] ? 'INV' : 'NEW' );
+				// Property · tenant in one short cell: street with USPS suffixes, tenant as initial + last name.
+				$row['_property_renter'] = trim( self::short_street( $row['_address'] ) . ( '' !== $row['_renter_name'] ? ' · ' . self::short_person( $row['_renter_name'] ) : '' ), ' ·' );
 				$received            = substr( (string) ( $row['date_received'] ?? '' ), 0, 10 );
 				$done                = in_array( canonical_rentec_wo_status( (string) ( $row['status'] ?? '' ) ), array( 'Finalized', 'Closed' ), true );
 				$end                 = $done && ! empty( $row['date_resolved'] ) ? strtotime( substr( (string) $row['date_resolved'], 0, 10 ) ) : time();
@@ -1812,8 +1881,9 @@ class AJCore_RA_Rentec {
 	 */
 	/**
 	 * Work-order invoices: expenses posted from a work order carry "WO #<number>" in their Memo (Rentec keeps no
-	 * other link between the two). One call per active bank over the last 12 months (page 1, cached 2 min, the same
-	 * URLs as the bank sweep), newest match per work-order number. Unpaid = still on the "Unpaid Invoices" bank.
+	 * other link between the two). Reads each active bank's last 12 months from the local copy that Rentec Sync's
+	 * wo_invoices step keeps (Rentec is called only on Refresh, or after a Post expired the copy), newest match per
+	 * work-order number. Unpaid = still on the "Unpaid Invoices" bank.
 	 *
 	 * @return array<string,array> wo_number => transaction_id, status, amount, date, memo, pay_url, bank
 	 */
@@ -1823,13 +1893,16 @@ class AJCore_RA_Rentec {
 			return array();
 		}
 		$holding = $this->rentec_unpaid_bank_ids( $api_key );
-		$dates   = array( 'start_date' => gmdate( 'Y-m-d', strtotime( '-1 year +1 day' ) ), 'end_date' => gmdate( 'Y-m-d' ) );
-		$out     = array();
+		$names   = array();
 		foreach ( (array) ( $banks['data'] ?? array() ) as $bank ) {
-			if ( ! is_array( $bank ) || empty( $bank['bank_id'] ) || ! empty( $bank['archived'] ) ) {
-				continue;
+			if ( is_array( $bank ) && ! empty( $bank['bank_id'] ) ) {
+				$names[ absint( $bank['bank_id'] ) ] = (string) ( $bank['account_name'] ?? '' );
 			}
-			$body = $this->cached_rentec_for_ops( add_query_arg( array_merge( array( 'bank_id' => absint( $bank['bank_id'] ) ), $dates, array( 'page' => 1 ) ), 'https://secure.rentecdirect.com/api/v3/transactions' ), $api_key, 120 );
+		}
+		$out = array();
+		foreach ( $this->rentec_wo_invoice_urls( $api_key ) as $bank_id => $url ) {
+			$bank = array( 'account_name' => $names[ $bank_id ] ?? '' );
+			$body = $this->cached_rentec_for_ops( $url, $api_key ); // the Rentec Sync copy
 			if ( is_wp_error( $body ) ) {
 				break; // usually the 60 requests/minute limit: show what was read
 			}

@@ -44,7 +44,7 @@ class AJCore_RA_Rentec_Screens {
 	private static function resources() {
 		return array(
 			array( 'key' => 'work_orders', 'label' => __( 'Work Orders', 'ajcore-ra' ), 'fetch' => 'work_orders',
-				'columns' => array( 'wo_number' => '#', 'status' => 'Status', 'priority' => 'Pri', '_address' => 'Property', '_renter_name' => 'Renter', '_description' => 'Issue', '_assigned_to' => 'Assigned To', 'date_received' => 'Received', 'cost' => 'Cost', '_pay' => 'Invoice', '_notes' => 'Notes' ),
+				'columns' => array( '_wo_status' => 'WO', 'wo_number' => '#', 'status' => 'St', '_property_renter' => 'Property · Tenant', '_description' => 'Issue', '_assigned_to' => 'Assigned To', 'date_received' => 'Received', 'cost' => 'Cost', '_notes' => 'Notes' ),
 				'badge' => array( 'key' => 'work_orders', 'title' => 'Open work orders' ), 'create' => 'work_order', 'filter' => 'work_order_statuses', 'detail' => 'work_order', 'row_notes' => 'work_order' ),
 			array( 'key' => 'properties', 'label' => __( 'Properties', 'ajcore-ra' ), 'fetch' => 'properties',
 				'columns' => array( 'property_id' => 'ID', 'nickname' => 'Nickname', '_address' => 'Address', 'ptype' => 'Type', 'monthly_rent' => 'Rent', 'security_dep' => 'Deposit', 'owner_id' => 'Owner ID' ),
