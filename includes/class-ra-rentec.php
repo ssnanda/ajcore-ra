@@ -1388,6 +1388,23 @@ class AJCore_RA_Rentec {
 			$url = add_query_arg( 'age', '3650d', $url );
 		} elseif ( 'messages' === $resource ) {
 			$url = add_query_arg( 'page_size', $limit, $url );
+		} elseif ( 'transactions' === $resource ) {
+			// Rentec 400s an unfiltered /transactions: read one bank's last 12 months, the Unpaid Invoices
+			// holding bank when there is one, else the first active bank.
+			$bank_id = (int) array_key_first( $this->rentec_unpaid_bank_ids( $key ) );
+			if ( ! $bank_id ) {
+				$banks = $this->cached_rentec_for_ops( $this->rentec_list_url( 'banks' ), $key, 600 );
+				foreach ( is_wp_error( $banks ) ? array() : (array) ( $banks['data'] ?? array() ) as $bank ) {
+					if ( is_array( $bank ) && ! empty( $bank['bank_id'] ) && empty( $bank['archived'] ) ) {
+						$bank_id = absint( $bank['bank_id'] );
+						break;
+					}
+				}
+			}
+			if ( ! $bank_id ) {
+				return new WP_Error( 'ajcore_rentec_no_bank', __( 'Rentec needs a bank to list transactions, and none was found.', 'ajcore-ra' ), array( 'status' => 424 ) );
+			}
+			$url = add_query_arg( 'bank_id', $bank_id, $url );
 		}
 		$list = $this->request_rentec_for_ops( $url, $key );
 		if ( is_wp_error( $list ) ) {
@@ -1834,10 +1851,17 @@ class AJCore_RA_Rentec {
 			if ( is_wp_error( $banks ) ) {
 				return $banks;
 			}
+			// status=unpaid: only the "Unpaid Invoices" holding bank(s), so the Unpaid list is complete and costs one call
+			// per account instead of one per bank.
+			$only_unpaid = 'unpaid' === strtolower( (string) $request->get_param( 'status' ) );
+			$holding_ids = $only_unpaid ? $this->rentec_unpaid_bank_ids( $api_key ) : array();
 			$more    = false;
 			$partial = false;
 			foreach ( (array) ( $banks['data'] ?? array() ) as $bank ) {
 				if ( ! is_array( $bank ) || empty( $bank['bank_id'] ) || ! empty( $bank['archived'] ) ) {
+					continue;
+				}
+				if ( $only_unpaid && ! isset( $holding_ids[ absint( $bank['bank_id'] ) ] ) ) {
 					continue;
 				}
 				$body = $this->cached_rentec_for_ops( add_query_arg( array_merge( array( 'bank_id' => absint( $bank['bank_id'] ) ), $dates, array( 'page' => 1 ) ), $base ), $api_key, 120 );
@@ -1882,11 +1906,32 @@ class AJCore_RA_Rentec {
 		}
 
 		$holding = $this->rentec_unpaid_bank_ids( $api_key );
+		$vendors = array();
+		$vendor_body = $this->cached_rentec_for_ops( $this->rentec_list_url( 'vendors' ), $api_key, 600 );
+		if ( ! is_wp_error( $vendor_body ) ) {
+			foreach ( (array) ( $vendor_body['data'] ?? array() ) as $vendor ) {
+				if ( is_array( $vendor ) && ! empty( $vendor['vendor_id'] ) ) {
+					$vendors[ absint( $vendor['vendor_id'] ) ] = (string) ( $vendor['name'] ?: ( $vendor['company'] ?? '' ) ?: ( $vendor['contact'] ?? '' ) );
+				}
+			}
+		}
+		$bank_names = array();
+		$bank_body  = $this->cached_rentec_for_ops( $this->rentec_list_url( 'banks' ), $api_key, 600 );
+		if ( ! is_wp_error( $bank_body ) ) {
+			foreach ( (array) ( $bank_body['data'] ?? array() ) as $bank ) {
+				if ( is_array( $bank ) && ! empty( $bank['bank_id'] ) ) {
+					$bank_names[ absint( $bank['bank_id'] ) ] = (string) ( $bank['account_name'] ?? '' );
+				}
+			}
+		}
 		foreach ( $rows as &$row ) {
 			if ( ! is_array( $row ) ) {
 				continue;
 			}
+			$row['_bank']   = sanitize_text_field( $bank_names[ absint( $row['bank_id'] ?? 0 ) ] ?? '' );
 			$row['_status'] = isset( $holding[ absint( $row['bank_id'] ?? 0 ) ] ) ? 'Unpaid' : 'Paid';
+			$row['_vendor'] = sanitize_text_field( $vendors[ absint( $row['vendor_id'] ?? 0 ) ] ?? '' );
+			$row['_amount'] = abs( (float) ( $row['amount'] ?? 0 ) ); // invoices read as positive amounts
 			$row['_files']  = is_array( $row['files'] ?? null ) ? count( $row['files'] ) : 0;
 			$property = $properties[ absint( $row['property_id'] ?? 0 ) ] ?? array();
 			$group    = ! empty( $property['_ledger_group'] ) ? ( $properties[ absint( $property['_ledger_group'] ) ] ?? array() ) : array();

@@ -69,7 +69,7 @@ class AJCore_RA_Rentec_Screens {
 				'create' => 'leases',
 				'hint' => 'Policy data is not available from Rentec. This is the current lease roster pulled live from Rentec: who occupies which property and through when, which is the list insurance is tracked against.' ),
 			array( 'key' => 'transactions', 'label' => __( 'Invoices', 'ajcore-ra' ), 'fetch' => 'transactions',
-				'columns' => array( 'transaction_time' => 'Date', '_status' => 'Status', 'category_name' => 'Category', '_property' => 'Property', 'memo' => 'Memo', 'check_num' => 'Ref', 'amount' => 'Amount', '_files' => 'Files', 'transaction_id' => 'ID' ),
+				'columns' => array( 'transaction_time' => 'Date', '_status' => 'Status', '_vendor' => 'Vendor', 'category_name' => 'Category', '_property' => 'Property', 'memo' => 'Memo', 'check_num' => 'Ref', '_amount' => 'Amount', '_files' => 'Files', 'transaction_id' => 'ID' ),
 				'create' => 'expenses' ),
 			array( 'key' => 'files', 'label' => __( 'Files', 'ajcore-ra' ), 'fetch' => 'files',
 				'columns' => array( 'file_id' => 'ID', 'filename' => 'Filename', 'upload_date' => 'Uploaded', 'bytes' => 'Size', 'property_id' => 'Property', 'workorder_id' => 'Work Order' ),
