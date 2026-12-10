@@ -32,6 +32,9 @@ class AJCore_RA_Rentec {
 	/** @var self|null */
 	private static $instance = null;
 
+	/** Request param => Rentec transactions param (verified live 2026-12-10; with neither, Rentec returns the last 12 months). */
+	const RENTEC_TX_DATE_PARAMS = array( 'from' => 'start_date', 'to' => 'end_date' );
+
 	public static function instance() {
 		if ( null === self::$instance ) {
 			self::$instance = new self();
@@ -504,7 +507,7 @@ class AJCore_RA_Rentec {
 		$e = static function ( $method, $path, $purpose ) {
 			return array( 'surface' => 'OPS', 'method' => $method, 'path' => $path, 'auth' => 'Admin', 'purpose' => $purpose, 'app' => 'OPS rentec' );
 		};
-		$catalog[] = $e( 'GET', '/ops/rentec', 'Rentec Direct resource list (resource, account, statuses) proxied live from Rentec API v3.' );
+		$catalog[] = $e( 'GET', '/ops/rentec', 'Rentec Direct resource list (resource, account, statuses; transactions need one of property_id|bank_id|category_id|renter_id, optional from/to dates) proxied live from Rentec API v3.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/work-orders/{id}', 'One Rentec work order with notes and files.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/tenants/{id}', 'One Rentec tenant.' );
 		$catalog[] = $e( 'POST', '/ops/rentec/tenants/overdue', 'Overdue-balance calculation for the supplied Rentec tenants.' );
@@ -795,7 +798,9 @@ class AJCore_RA_Rentec {
 	/** The Rentec lists to keep local, in sync order. resource => list of exact URLs the screens and counts request. */
 	private function rentec_sync_plan() {
 		$plan = array();
-		foreach ( array( 'work_orders', 'tenants', 'leads', 'applications', 'vendors', 'properties', 'owners', 'leases', 'transactions', 'files', 'messages', 'accounts', 'products' ) as $resource ) {
+		// No 'transactions': Rentec rejects an unfiltered transactions list (HTTP 400 "Must specify either property_id,
+		// renter_id, bank_id, or category_id"), so the Transactions tab fetches one filtered ledger on demand instead.
+		foreach ( array( 'work_orders', 'tenants', 'leads', 'applications', 'vendors', 'properties', 'owners', 'leases', 'files', 'messages', 'accounts', 'products', 'banks' ) as $resource ) {
 			$plan[ $resource ] = array( $this->rentec_list_url( $resource ) );
 		}
 		$base                   = 'https://secure.rentecdirect.com/api/v3/';
@@ -807,9 +812,7 @@ class AJCore_RA_Rentec {
 	/** The URL a screen requests for a resource's list (also what the counts and the sync use, so they share one stored copy). */
 	private function rentec_list_url( $resource ) {
 		$url = 'https://secure.rentecdirect.com/api/v3/' . $resource;
-		if ( 'transactions' === $resource ) {
-			$url = add_query_arg( 'page', 1, $url );
-		} elseif ( 'properties' === $resource ) {
+		if ( 'properties' === $resource ) {
 			$url = add_query_arg( 'include_subunits', 'true', $url );
 		} elseif ( 'messages' === $resource ) {
 			$url = add_query_arg( 'page_size', 100, $url );
@@ -1436,7 +1439,7 @@ class AJCore_RA_Rentec {
 		// (confirmed against the published OpenAPI spec) — so the closest real thing the API can
 		// give that screen is the lease roster: who currently occupies which property, and for how
 		// long. That is the list renters insurance is tracked against.
-		$allowed_resources = array( 'tenants', 'leads', 'vendors', 'transactions', 'work_orders', 'files', 'messages', 'leases', 'properties', 'owners', 'accounts', 'products', 'applications' );
+		$allowed_resources = array( 'tenants', 'leads', 'vendors', 'transactions', 'work_orders', 'files', 'messages', 'leases', 'properties', 'owners', 'accounts', 'products', 'applications', 'banks' );
 		$resource          = sanitize_key( (string) $request->get_param( 'resource' ) );
 		if ( ! in_array( $resource, $allowed_resources, true ) ) {
 			$resource = 'work_orders';
@@ -1460,7 +1463,11 @@ class AJCore_RA_Rentec {
 		}
 
 		$this->rentec_bypass_cache = rest_sanitize_boolean( $request->get_param( 'refresh' ) );
-		$body = $this->cached_rentec_for_ops( $url, $accounts[ $account ]['key'], 120 );
+		if ( 'transactions' === $resource ) {
+			$body = $this->fetch_rentec_transactions_for_ops( $request, $accounts[ $account ]['key'] );
+		} else {
+			$body = $this->cached_rentec_for_ops( $url, $accounts[ $account ]['key'], 120 );
+		}
 		if ( is_wp_error( $body ) ) {
 			return $body;
 		}
@@ -1617,8 +1624,78 @@ class AJCore_RA_Rentec {
 				'page'     => $page_no,
 				'per_page' => $per_page,
 				'pages'    => $per_page > 0 ? max( 1, (int) ceil( count( $rows ) / $per_page ) ) : 1,
+				'filter'   => $body['_filter'] ?? null,
+				'summary'  => 'transactions' === $resource ? array_intersect_key( (array) ( $body['summary'] ?? array() ), array_flip( array( 'starting_balance', 'ending_balance', 'more_records' ) ) ) : null,
 			)
 		);
+	}
+
+	/**
+	 * One filtered transactions ledger. Rentec requires exactly one of property_id, renter_id, bank_id or category_id
+	 * (unfiltered lists return HTTP 400) and pages at 300 rows; with no filter this returns no rows and no Rentec call,
+	 * so the tab can ask the user to pick one. Pages are followed up to a cap and stored like any other list.
+	 */
+	private function fetch_rentec_transactions_for_ops( WP_REST_Request $request, $api_key ) {
+		$filter = array();
+		foreach ( array( 'property_id', 'bank_id', 'category_id', 'renter_id' ) as $field ) {
+			$id = absint( $request->get_param( $field ) );
+			if ( $id ) {
+				$filter[ $field ] = $id;
+				break;
+			}
+		}
+		if ( ! $filter ) {
+			return array( 'summary' => array( 'records' => 0 ), 'data' => array(), '_filter' => null );
+		}
+		foreach ( self::RENTEC_TX_DATE_PARAMS as $param => $field ) {
+			$date = sanitize_text_field( (string) $request->get_param( $param ) );
+			if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) ) {
+				$filter[ $field ] = $date;
+			}
+		}
+		$base    = add_query_arg( $filter, 'https://secure.rentecdirect.com/api/v3/transactions' );
+		$rows    = array();
+		$summary = array();
+		for ( $page = 1; $page <= 3; $page++ ) { // 3 x 300 rows: under the 1000-row list response cap and the 60 requests/minute key limit
+			$body = $this->cached_rentec_for_ops( add_query_arg( 'page', $page, $base ), $api_key, 120 );
+			if ( is_wp_error( $body ) ) {
+				if ( 1 === $page ) {
+					return $body;
+				}
+				break;
+			}
+			if ( 1 === $page ) {
+				$summary = (array) ( $body['summary'] ?? array() );
+			}
+			$rows = array_merge( $rows, (array) ( $body['data'] ?? array() ) );
+			if ( empty( $body['summary']['more_records'] ) ) {
+				$summary['more_records'] = false;
+				break;
+			}
+			$summary['more_records'] = true;
+		}
+
+		// Rows carry only property_id; resolve addresses from the stored properties list (no extra live call when synced).
+		$property_body = $this->cached_rentec_for_ops( $this->rentec_list_url( 'properties' ), $api_key, 600 );
+		$properties    = array();
+		if ( ! is_wp_error( $property_body ) ) {
+			foreach ( $this->flatten_rentec_properties_for_ops( $property_body['data'] ?? array() ) as $property ) {
+				if ( is_array( $property ) && ! empty( $property['property_id'] ) ) {
+					$properties[ absint( $property['property_id'] ) ] = (string) ( $property['address'] ?? $property['nickname'] ?? '' );
+				}
+			}
+		}
+		foreach ( $rows as &$row ) {
+			if ( is_array( $row ) ) {
+				$row['_property'] = sanitize_text_field( $properties[ absint( $row['property_id'] ?? 0 ) ] ?? '' );
+			}
+		}
+		unset( $row );
+		usort( $rows, static function ( $a, $b ) {
+			return strcmp( (string) ( $b['transaction_time'] ?? '' ), (string) ( $a['transaction_time'] ?? '' ) );
+		} );
+		$summary['records'] = count( $rows );
+		return array( 'summary' => $summary, 'data' => $rows, '_filter' => $filter );
 	}
 
 	public function get_ops_rentec_tenant( WP_REST_Request $request ) {
@@ -2152,7 +2229,6 @@ class AJCore_RA_Rentec {
 			'owners'       => __( 'Owners', 'ajcore-ra' ),
 			'vendors'      => __( 'Vendors', 'ajcore-ra' ),
 			'work_orders'  => __( 'Work Orders', 'ajcore-ra' ),
-			'transactions' => __( 'Transactions', 'ajcore-ra' ),
 			'leads'        => __( 'Leads', 'ajcore-ra' ),
 			'messages'     => __( 'Messages', 'ajcore-ra' ),
 			'files'        => __( 'Files', 'ajcore-ra' ),
@@ -2163,8 +2239,6 @@ class AJCore_RA_Rentec {
 			$url = $base_url . $endpoint;
 			if ( 'work_orders' === $endpoint ) {
 				$url = add_query_arg( 'age', '3650d', $url );
-			} elseif ( 'transactions' === $endpoint ) {
-				$url = add_query_arg( 'page', 1, $url );
 			}
 
 			$response = wp_remote_get(
