@@ -45,6 +45,13 @@ class AJCore_RA_Rentec {
 	const RENTEC_PICKER_HIDDEN = array( 'Alliance Virtual Offices', 'UPOS_VO', 'OPUS_VO', 'OPUSVO', 'Registered Agent', 'Wozig' );
 	const RENTEC_PICKER_HIDDEN_CONTAINS = array( 'conference room' );
 
+	/**
+	 * Invoice status comes from the bank (decided 2026-12-10): staff post invoices to the holding bank "1005 Unpaid
+	 * Invoices" (one per Rentec account, created by the owner); after paying, the owner edits the entry's bank in Rentec
+	 * (the API cannot edit). Matched by account name containing this text, case-insensitive.
+	 */
+	const RENTEC_UNPAID_BANK_NAME = 'Unpaid Invoices';
+
 	public static function instance() {
 		if ( null === self::$instance ) {
 			self::$instance = new self();
@@ -956,6 +963,21 @@ class AJCore_RA_Rentec {
 	}
 
 	/** Flatten Rentec multi-unit properties and inherit blank sub-unit addresses from the parent. */
+	/** bank_id => true for the account's holding bank(s) (RENTEC_UNPAID_BANK_NAME). */
+	private function rentec_unpaid_bank_ids( $api_key ) {
+		$needle = strtolower( (string) apply_filters( 'ajcore_ra_rentec_unpaid_bank_name', self::RENTEC_UNPAID_BANK_NAME ) );
+		$banks  = $this->cached_rentec_for_ops( $this->rentec_list_url( 'banks' ), $api_key, 600 );
+		$ids    = array();
+		if ( '' !== $needle && ! is_wp_error( $banks ) ) {
+			foreach ( (array) ( $banks['data'] ?? array() ) as $bank ) {
+				if ( is_array( $bank ) && empty( $bank['archived'] ) && false !== strpos( strtolower( (string) ( $bank['account_name'] ?? '' ) ), $needle ) ) {
+					$ids[ absint( $bank['bank_id'] ?? 0 ) ] = true;
+				}
+			}
+		}
+		return $ids;
+	}
+
 	/** Adds `_ledger_hidden` (true = leave out of the Transactions/expense property picker) and `_ledger_group` (the picker
 	 * group a unit belongs to, else 0) per RENTEC_PICKER_* above. */
 	private function mark_rentec_ledger_picker( array $rows ) {
@@ -1139,7 +1161,8 @@ class AJCore_RA_Rentec {
 				continue;
 			}
 			$value = $this->clean_rentec_value( $raw, $type );
-			if ( '' === $value || ( in_array( $type, array( 'int' ), true ) && 0 === $value ) ) {
+			// category_id 0 is Rentec's "0000 Uncategorized (Other)", a real expense category; other int IDs of 0 mean unset.
+			if ( '' === $value || ( 'int' === $type && 0 === $value && 'category_id' !== $field ) ) {
 				continue;
 			}
 			$payload[ $field ] = $value;
@@ -1163,7 +1186,7 @@ class AJCore_RA_Rentec {
 			}
 		}
 		foreach ( $spec['required'] as $field ) {
-			if ( ! isset( $payload[ $field ] ) || '' === $payload[ $field ] || 0 === $payload[ $field ] ) {
+			if ( ! isset( $payload[ $field ] ) || '' === $payload[ $field ] || ( 0 === $payload[ $field ] && 'category_id' !== $field ) ) {
 				return new WP_Error( 'ajcore_rentec_required', sprintf( __( '%s is required.', 'ajcore-ra' ), $field ), array( 'status' => 400 ) );
 			}
 		}
@@ -1613,6 +1636,15 @@ class AJCore_RA_Rentec {
 				return $ra === $rb ? strcmp( (string) ( $b['date_received'] ?? '' ), (string) ( $a['date_received'] ?? '' ) ) : $ra <=> $rb;
 			} );
 		}
+		if ( 'banks' === $resource ) {
+			$holding = $this->rentec_unpaid_bank_ids( $accounts[ $account ]['key'] );
+			foreach ( $rows as &$row ) {
+				if ( is_array( $row ) ) {
+					$row['_unpaid_holding'] = isset( $holding[ absint( $row['bank_id'] ?? 0 ) ] );
+				}
+			}
+			unset( $row );
+		}
 		if ( 'properties' === $resource ) {
 			$rows = $this->mark_rentec_ledger_picker( $this->flatten_rentec_properties_for_ops( $rows ) );
 			foreach ( $rows as &$row ) {
@@ -1730,6 +1762,11 @@ class AJCore_RA_Rentec {
 				$dates[ $field ] = $date;
 			}
 		}
+		// Rentec treats an end date with no start as that single day (seen live 2026-12-10). Give it Rentec's own default
+		// span instead: the 12 months up to the end date.
+		if ( ! empty( $dates['end_date'] ) && empty( $dates['start_date'] ) ) {
+			$dates['start_date'] = gmdate( 'Y-m-d', strtotime( $dates['end_date'] . ' -1 year +1 day' ) );
+		}
 		$base = 'https://secure.rentecdirect.com/api/v3/transactions';
 
 		// Property names as the picker shows them, plus the picker rules.
@@ -1804,10 +1841,31 @@ class AJCore_RA_Rentec {
 			} ) );
 		}
 
+		// Expenses only (decided 2026-12-10): the ledger's Debit side (amount < 0), whatever the category; vendor invoices
+		// are often booked "Uncategorized". Left out: income, owner payouts (account class OWNERPAY) and liability moves
+		// such as deposit refunds (account type L). Picking a category shows that category as-is.
+		if ( empty( $filter['category_id'] ) ) {
+			$accounts = $this->cached_rentec_for_ops( $this->rentec_list_url( 'accounts' ), $api_key, 600 );
+			$skip     = array();
+			if ( ! is_wp_error( $accounts ) ) {
+				foreach ( (array) ( $accounts['data'] ?? array() ) as $account ) {
+					if ( is_array( $account ) && ( 'OWNERPAY' === ( $account['class'] ?? '' ) || 'L' === ( $account['type'] ?? '' ) ) ) {
+						$skip[ (string) ( $account['category_id'] ?? '' ) ] = true;
+					}
+				}
+			}
+			$rows = array_values( array_filter( $rows, static function ( $row ) use ( $skip ) {
+				return is_array( $row ) && (float) ( $row['amount'] ?? 0 ) < 0 && ! isset( $skip[ (string) ( $row['category_id'] ?? '' ) ] );
+			} ) );
+		}
+
+		$holding = $this->rentec_unpaid_bank_ids( $api_key );
 		foreach ( $rows as &$row ) {
 			if ( ! is_array( $row ) ) {
 				continue;
 			}
+			$row['_status'] = isset( $holding[ absint( $row['bank_id'] ?? 0 ) ] ) ? 'Unpaid' : 'Paid';
+			$row['_files']  = is_array( $row['files'] ?? null ) ? count( $row['files'] ) : 0;
 			$property = $properties[ absint( $row['property_id'] ?? 0 ) ] ?? array();
 			$group    = ! empty( $property['_ledger_group'] ) ? ( $properties[ absint( $property['_ledger_group'] ) ] ?? array() ) : array();
 			$row['_property'] = sanitize_text_field( $property ? ( $group ? $name_of( $group ) : $name_of( $property ) ) : '' );

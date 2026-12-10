@@ -83,7 +83,15 @@ Decided 2026-12-10: invoices are designed in AJOps **Rentec → Transactions** (
 
 Today: the Transactions tab has a Property / Bank / Category filter and From/To dates (built 2026-12-10, untested). New Expense posts `records/expenses` (property, vendor, tenant, category, amount, payment type, date, check #, memo).
 
-31. [ ] Rename New Expense to New Invoice. Further steps are to be designed.
+31. [x] Rename New Expense to New Invoice (2026-12-10, untested).
+32. [ ] Owner creates the "1005 Unpaid Invoices" bank in both Rentec accounts (MANSA SINGH LLC, Nanda and Company LLC).
+33. [x] Status from the bank: invoices posted to Unpaid Invoices show as Unpaid; after paying, the owner changes the entry's bank in Rentec (the API cannot edit), and it shows as Paid. Unpaid / Paid / All switch, Status column, per-row Attach, Missing invoice filter (2026-12-10, untested).
+
+Decided so far (2026-12-10, built, untested):
+- The list shows **expenses only**: debits (amount < 0) of any category. Vendor invoices are often booked "0000 Uncategorized". Owner payouts (class OWNERPAY) and liability moves (type L) are left out. With no property picked, it shows "All properties": each bank's ledger, property rows only, with hidden properties removed and group units counted under the group.
+- The form follows Rentec's Post Expense: Date, Payment Type, Check #, Payee, Bank, Category (default Uncategorized, id 0; non-income accounts grouped by type), Memo, Amount, and Charge Tenant behind an explicit Property / Charge tenant choice (filled from the current lease). Attach Files uploads to the new transaction.
+- ACH needs an ACH-enabled bank (`payment_types` includes ACH). Payment type ACH only labels how it was paid; per the owner (2026-12-10) it does not start Rentec's ACH payment workflow.
+- Not yet done: Rentec's Mailing Address, Recurring and Depreciate options. Account numbers ("6200 Repairs") are not in the API.
 
 Facts (verified live 2026-12-10): Rentec lists transactions only with one of property_id, bank_id, category_id or renter_id, plus optional start_date/end_date (default: last 12 months), 300 per page. Each transaction carries a `files` list, so an invoice file may attach to the expense itself. Still to confirm: how the API attaches a file to a transaction.
 
