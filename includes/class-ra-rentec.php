@@ -723,7 +723,9 @@ class AJCore_RA_Rentec {
 	/** GET through the local copy. Falls back to a live call (and stores it) when missing, too old, or bypassed; serves the old copy if Rentec is unreachable. */
 	private function cached_rentec_for_ops( $url, $api_key, $ttl = 0 ) {
 		$row = $this->read_rentec_cache( $url, $api_key );
-		if ( $row && ! $this->rentec_bypass_cache && ( time() - strtotime( $row->synced_at . ' UTC' ) ) <= $this->rentec_cache_max_age() ) {
+		// $ttl (seconds) shortens the general max age for fast-changing lists, e.g. invoices edited or deleted in Rentec.
+		$max_age = $ttl > 0 ? min( (int) $ttl, $this->rentec_cache_max_age() ) : $this->rentec_cache_max_age();
+		if ( $row && ! $this->rentec_bypass_cache && ( time() - strtotime( $row->synced_at . ' UTC' ) ) <= $max_age ) {
 			$hit = json_decode( $row->body, true );
 			if ( is_array( $hit ) ) {
 				return $hit;
@@ -1096,7 +1098,7 @@ class AJCore_RA_Rentec {
 			'expenses'   => array(
 				'path'     => 'transactions/expense',
 				'required' => array( 'category_id', 'amount', 'pmt_type' ),
-				'fields'   => array( 'property_id' => 'int', 'bank_id' => 'int', 'renter_id' => 'int', 'vendor_id' => 'int', 'category_id' => 'int', 'amount' => 'num', 'transaction_time' => 'str', 'memo' => 'url', 'description' => 'str', 'check_num' => 'str', 'pmt_type' => 'enum:CH,PCH,CA,CR,O,ACH' ),
+				'fields'   => array( 'property_id' => 'int', 'bank_id' => 'int', 'renter_id' => 'int', 'vendor_id' => 'int', 'category_id' => 'int', 'amount' => 'num', 'transaction_time' => 'str', 'memo' => 'str', 'check_num' => 'str', 'pmt_type' => 'enum:CH,PCH,CA,CR,O,ACH' ),
 			),
 			'messages'   => array(
 				'path'     => 'messages',
@@ -1122,7 +1124,7 @@ class AJCore_RA_Rentec {
 		if ( 'text' === $type ) {
 			return sanitize_textarea_field( (string) $value );
 		}
-		if ( 'url' === $type ) { // invoices: Memo holds the vendor's pay link (owner, 2026-12-10)
+		if ( 'url' === $type ) { // invoices: the vendor's pay link, kept at the end of Memo
 			$value = esc_url_raw( trim( (string) $value ), array( 'http', 'https' ) );
 			return $value;
 		}
@@ -1190,6 +1192,14 @@ class AJCore_RA_Rentec {
 				continue;
 			}
 			$payload[ $field ] = $value;
+		}
+		// Invoices: the vendor's pay link goes at the end of Memo ("text · Pay: https://..."). Rentec's API ignores
+		// Display As (description), so Memo is the only free-text field it keeps (tested live 2026-12-10).
+		if ( 'expenses' === $kind ) {
+			$pay_link = $this->clean_rentec_value( $request->get_param( 'pay_link' ), 'url' );
+			if ( '' !== $pay_link ) {
+				$payload['memo'] = '' !== trim( (string) ( $payload['memo'] ?? '' ) ) ? trim( $payload['memo'] ) . ' · Pay: ' . $pay_link : 'Pay: ' . $pay_link;
+			}
 		}
 		// Rentec wants "yyyy-mm-dd hh:ii:ss" for the expense time; the form sends just the date.
 		if ( ! empty( $payload['transaction_time'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $payload['transaction_time'] ) ) {
@@ -1934,12 +1944,14 @@ class AJCore_RA_Rentec {
 			}
 			$row['_bank']   = sanitize_text_field( $bank_names[ absint( $row['bank_id'] ?? 0 ) ] ?? '' );
 			$row['_status'] = isset( $holding[ absint( $row['bank_id'] ?? 0 ) ] ) ? 'Unpaid' : 'Paid';
-			// Invoices: Display As (API "description") is the memo text, Memo is the vendor's pay link. Older entries
-			// carry the text in Memo, so fall back to it when it is not a link.
+			// Invoices: Memo is "text · Pay: https://..." (or just a link): split it into the text and the pay link.
 			$memo_raw        = trim( (string) ( $row['memo'] ?? '' ) );
-			$is_link         = (bool) preg_match( '#^https?://\S+$#i', $memo_raw );
-			$row['_pay_url'] = $is_link ? esc_url_raw( $memo_raw, array( 'http', 'https' ) ) : '';
-			$row['_memo']    = sanitize_text_field( '' !== trim( (string) ( $row['description'] ?? '' ) ) ? (string) $row['description'] : ( $is_link ? '' : $memo_raw ) );
+			$link            = preg_match( '#https?://\S+#i', $memo_raw, $lm ) ? $lm[0] : '';
+			$row['_pay_url'] = '' !== $link ? esc_url_raw( $link, array( 'http', 'https' ) ) : '';
+			$row['_memo']    = sanitize_text_field( preg_replace( '/^[\s·]+|[\s·]+$/u', '', preg_replace( '#\s*·?\s*(Pay:\s*)?' . preg_quote( $link, '#' ) . '#iu', '', $memo_raw ) ) );
+			if ( '' === $link ) {
+				$row['_memo'] = sanitize_text_field( $memo_raw );
+			}
 			$row['_vendor'] = sanitize_text_field( $vendors[ absint( $row['vendor_id'] ?? 0 ) ] ?? '' );
 			$row['_amount'] = abs( (float) ( $row['amount'] ?? 0 ) ); // invoices read as positive amounts
 			$row['_files']  = is_array( $row['files'] ?? null ) ? count( $row['files'] ) : 0;

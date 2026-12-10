@@ -158,9 +158,9 @@ class AJCore_RA_Rentec_Screens {
 				$f( 'bank_id', 'Bank', 'ref', array( 'ref' => 'banks' ) ),
 				// only: the invoice categories staff may pick (owner, 2026-12-10), names as in Rentec, case-insensitive, in this order.
 				$f( 'category_id', 'Category', 'ref', array( 'ref' => 'expense_products', 'required' => true, 'only' => array( 'Repairs', 'Cleaning and Maint', 'Supplies' ) ) ),
-				// Rentec's Display As carries the memo text; Rentec's Memo carries the vendor's pay link (owner, 2026-12-10).
-				$f( 'description', 'Memo', 'text', array( 'wide' => true ) ),
-				$f( 'memo', 'Pay Link', 'url', array( 'wide' => true ) ),
+				$f( 'memo', 'Memo', 'text', array( 'wide' => true ) ),
+				// Not a Rentec field: AJCore-RA appends it to Memo as " · Pay: <link>" (Rentec's API ignores Display As).
+				$f( 'pay_link', 'Pay Link', 'url', array( 'wide' => true ) ),
 				$f( 'amount', 'Amount', 'number', array( 'required' => true ) ),
 				$f( 'renter_id', 'Charge Tenant', 'ref', array( 'ref' => 'tenants' ) ),
 			) ),
