@@ -356,7 +356,9 @@ class AJCore_RA_Suite_Sync {
 		}
 		$end    = $l['end'] && strtotime( $l['end'] ) ? gmdate( 'Y-m-d', strtotime( $l['end'] ) ) : null;
 		$sid    = 'rentec_lease_' . $t['account'] . '_' . $l['lease_id'];
-		$status = $end && $end < gmdate( 'Y-m-d' ) ? 'cancelled' : 'active';
+		// A lease past its end date is not a move-out (the tenant often stays on until Rentec gets a new end date), so it
+		// stays active and the Leases screen shows it as "ended Xd ago". Only a lease replaced by a newer one is cancelled.
+		$status = 'active';
 		$data   = array(
 			'local_service_id'    => $sid,
 			'local_customer_id'   => $customer_id,
@@ -504,7 +506,11 @@ class AJCore_RA_Suite_Sync {
 		if ( ! $kit['table_exists']( $db, $st ) ) {
 			return array();
 		}
-		$rows  = (array) $db->get_results( "SELECT s.local_service_id, s.local_customer_id, s.service_name, s.move_in_date, s.contract_start_date, s.contract_end_date, s.status, s.features, c.name AS customer_name, c.email FROM `{$st}` s LEFT JOIN `{$ct}` c ON c.local_customer_id = s.local_customer_id WHERE s.local_service_id LIKE 'rentec\\_lease\\_%' AND s.status <> 'cancelled' ORDER BY s.contract_end_date IS NULL, s.contract_end_date ASC", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+		// Active leases, plus each customer's latest ended lease (upsert_lease_service marks a lease past its end date
+		// 'cancelled'; the owner wants those listed as "ended Xd ago"). A lease replaced by a renewal stays hidden: the
+		// customer then has an active or later-ending lease.
+		$like  = $db->esc_like( 'rentec_lease_' ) . '%';
+		$rows  = (array) $db->get_results( $db->prepare( "SELECT s.local_service_id, s.local_customer_id, s.service_name, s.move_in_date, s.contract_start_date, s.contract_end_date, s.status, s.features, c.name AS customer_name, c.email FROM `{$st}` s LEFT JOIN `{$ct}` c ON c.local_customer_id = s.local_customer_id WHERE s.local_service_id LIKE %s AND ( s.status <> 'cancelled' OR ( s.contract_end_date IS NOT NULL AND s.contract_end_date < %s AND NOT EXISTS ( SELECT 1 FROM `{$st}` s2 WHERE s2.local_customer_id = s.local_customer_id AND s2.local_service_id LIKE %s AND s2.local_service_id <> s.local_service_id AND ( s2.status <> 'cancelled' OR s2.contract_end_date > s.contract_end_date ) ) ) ) ORDER BY s.contract_end_date IS NULL, s.contract_end_date ASC", $like, gmdate( 'Y-m-d' ), $like ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
 		$today = strtotime( gmdate( 'Y-m-d' ) );
 		$out   = array();
 		foreach ( $rows as $r ) {

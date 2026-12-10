@@ -69,7 +69,7 @@ class AJCore_RA_Rentec_Screens {
 				'create' => 'leases',
 				'hint' => 'Policy data is not available from Rentec. This is the current lease roster pulled live from Rentec: who occupies which property and through when, which is the list insurance is tracked against.' ),
 			array( 'key' => 'transactions', 'label' => __( 'Invoices', 'ajcore-ra' ), 'fetch' => 'transactions',
-				'columns' => array( 'transaction_time' => 'Date', '_status' => 'Status', '_vendor' => 'Vendor', 'category_name' => 'Category', '_property' => 'Property', 'memo' => 'Memo', 'check_num' => 'Ref', '_amount' => 'Amount', '_files' => 'Files', 'transaction_id' => 'ID' ),
+				'columns' => array( 'transaction_time' => 'Date', '_status' => 'Status', '_vendor' => 'Vendor', 'category_name' => 'Category', '_property' => 'Property', '_memo' => 'Memo', 'check_num' => 'Check #', '_amount' => 'Amount', '_pay_url' => 'Pay', '_files' => 'Files', 'transaction_id' => 'ID' ),
 				'create' => 'expenses' ),
 			array( 'key' => 'files', 'label' => __( 'Files', 'ajcore-ra' ), 'fetch' => 'files',
 				'columns' => array( 'file_id' => 'ID', 'filename' => 'Filename', 'upload_date' => 'Uploaded', 'bytes' => 'Size', 'property_id' => 'Property', 'workorder_id' => 'Work Order' ),
@@ -158,7 +158,9 @@ class AJCore_RA_Rentec_Screens {
 				$f( 'bank_id', 'Bank', 'ref', array( 'ref' => 'banks' ) ),
 				// only: the invoice categories staff may pick (owner, 2026-12-10), names as in Rentec, case-insensitive, in this order.
 				$f( 'category_id', 'Category', 'ref', array( 'ref' => 'expense_products', 'required' => true, 'only' => array( 'Repairs', 'Cleaning and Maint', 'Supplies' ) ) ),
-				$f( 'memo', 'Memo', 'text', array( 'wide' => true ) ),
+				// Rentec's Display As carries the memo text; Rentec's Memo carries the vendor's pay link (owner, 2026-12-10).
+				$f( 'description', 'Memo', 'text', array( 'wide' => true ) ),
+				$f( 'memo', 'Pay Link', 'url', array( 'wide' => true ) ),
 				$f( 'amount', 'Amount', 'number', array( 'required' => true ) ),
 				$f( 'renter_id', 'Charge Tenant', 'ref', array( 'ref' => 'tenants' ) ),
 			) ),

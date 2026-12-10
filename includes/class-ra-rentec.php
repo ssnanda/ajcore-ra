@@ -1096,7 +1096,7 @@ class AJCore_RA_Rentec {
 			'expenses'   => array(
 				'path'     => 'transactions/expense',
 				'required' => array( 'category_id', 'amount', 'pmt_type' ),
-				'fields'   => array( 'property_id' => 'int', 'bank_id' => 'int', 'renter_id' => 'int', 'vendor_id' => 'int', 'category_id' => 'int', 'amount' => 'num', 'transaction_time' => 'str', 'memo' => 'str', 'check_num' => 'str', 'pmt_type' => 'enum:CH,PCH,CA,CR,O,ACH' ),
+				'fields'   => array( 'property_id' => 'int', 'bank_id' => 'int', 'renter_id' => 'int', 'vendor_id' => 'int', 'category_id' => 'int', 'amount' => 'num', 'transaction_time' => 'str', 'memo' => 'url', 'description' => 'str', 'check_num' => 'str', 'pmt_type' => 'enum:CH,PCH,CA,CR,O,ACH' ),
 			),
 			'messages'   => array(
 				'path'     => 'messages',
@@ -1121,6 +1121,10 @@ class AJCore_RA_Rentec {
 		}
 		if ( 'text' === $type ) {
 			return sanitize_textarea_field( (string) $value );
+		}
+		if ( 'url' === $type ) { // invoices: Memo holds the vendor's pay link (owner, 2026-12-10)
+			$value = esc_url_raw( trim( (string) $value ), array( 'http', 'https' ) );
+			return $value;
 		}
 		if ( 'date' === $type ) {
 			$value = sanitize_text_field( (string) $value );
@@ -1930,6 +1934,12 @@ class AJCore_RA_Rentec {
 			}
 			$row['_bank']   = sanitize_text_field( $bank_names[ absint( $row['bank_id'] ?? 0 ) ] ?? '' );
 			$row['_status'] = isset( $holding[ absint( $row['bank_id'] ?? 0 ) ] ) ? 'Unpaid' : 'Paid';
+			// Invoices: Display As (API "description") is the memo text, Memo is the vendor's pay link. Older entries
+			// carry the text in Memo, so fall back to it when it is not a link.
+			$memo_raw        = trim( (string) ( $row['memo'] ?? '' ) );
+			$is_link         = (bool) preg_match( '#^https?://\S+$#i', $memo_raw );
+			$row['_pay_url'] = $is_link ? esc_url_raw( $memo_raw, array( 'http', 'https' ) ) : '';
+			$row['_memo']    = sanitize_text_field( '' !== trim( (string) ( $row['description'] ?? '' ) ) ? (string) $row['description'] : ( $is_link ? '' : $memo_raw ) );
 			$row['_vendor'] = sanitize_text_field( $vendors[ absint( $row['vendor_id'] ?? 0 ) ] ?? '' );
 			$row['_amount'] = abs( (float) ( $row['amount'] ?? 0 ) ); // invoices read as positive amounts
 			$row['_files']  = is_array( $row['files'] ?? null ) ? count( $row['files'] ) : 0;
