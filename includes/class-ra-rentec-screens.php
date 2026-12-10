@@ -44,7 +44,7 @@ class AJCore_RA_Rentec_Screens {
 	private static function resources() {
 		return array(
 			array( 'key' => 'work_orders', 'label' => __( 'Work Orders', 'ajcore-ra' ), 'fetch' => 'work_orders',
-				'columns' => array( 'wo_number' => '#', 'status' => 'Status', 'priority' => 'Pri', '_address' => 'Property', '_renter_name' => 'Renter', '_description' => 'Issue', '_assigned_to' => 'Assigned To', 'date_received' => 'Received', '_age_days' => 'Days', 'cost' => 'Cost', '_notes' => 'Notes' ),
+				'columns' => array( 'wo_number' => '#', 'status' => 'Status', 'priority' => 'Pri', '_address' => 'Property', '_renter_name' => 'Renter', '_description' => 'Issue', '_assigned_to' => 'Assigned To', 'date_received' => 'Received', '_age_days' => 'Days', 'cost' => 'Cost', '_pay' => 'Invoice', '_notes' => 'Notes' ),
 				'badge' => array( 'key' => 'work_orders', 'title' => 'Open work orders' ), 'create' => 'work_order', 'filter' => 'work_order_statuses', 'detail' => 'work_order', 'row_notes' => 'work_order' ),
 			array( 'key' => 'properties', 'label' => __( 'Properties', 'ajcore-ra' ), 'fetch' => 'properties',
 				'columns' => array( 'property_id' => 'ID', 'nickname' => 'Nickname', '_address' => 'Address', 'ptype' => 'Type', 'monthly_rent' => 'Rent', 'security_dep' => 'Deposit', 'owner_id' => 'Owner ID' ),
@@ -68,9 +68,6 @@ class AJCore_RA_Rentec_Screens {
 				'columns' => array( '_tenant_name' => 'Tenant', '_address' => 'Property', 'lease_begin' => 'Lease Begin', 'lease_end' => 'Lease End', '_lease_state' => 'Lease', '_tenant_email' => 'Email', '_tenant_phone' => 'Phone' ),
 				'create' => 'leases',
 				'hint' => 'Policy data is not available from Rentec. This is the current lease roster pulled live from Rentec: who occupies which property and through when, which is the list insurance is tracked against.' ),
-			array( 'key' => 'transactions', 'label' => __( 'Invoices', 'ajcore-ra' ), 'fetch' => 'transactions',
-				'columns' => array( 'transaction_time' => 'Date', '_status' => 'Status', '_vendor' => 'Vendor', 'category_name' => 'Category', '_property' => 'Property', '_memo' => 'Memo', 'check_num' => 'Check #', '_amount' => 'Amount', '_pay_url' => 'Pay', '_files' => 'Files', 'transaction_id' => 'ID' ),
-				'create' => 'expenses' ),
 			array( 'key' => 'files', 'label' => __( 'Files', 'ajcore-ra' ), 'fetch' => 'files',
 				'columns' => array( 'file_id' => 'ID', 'filename' => 'Filename', 'upload_date' => 'Uploaded', 'bytes' => 'Size', 'property_id' => 'Property', 'workorder_id' => 'Work Order' ),
 				'create' => 'files' ),

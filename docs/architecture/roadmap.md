@@ -79,6 +79,13 @@ Placement (decided 2026-12-05): the generic engine is in AJCore (accounts, sync,
 
 ## Phase 5: Invoices in the Rentec Transactions tab
 
+**Changed 2026-12-10 (later the same day): invoices are posted from Work Orders; the Invoices tab is removed.** The vendor's invoice is attached to the work order; **Post** on the work order opens New Invoice pre-filled (property, vendor, cost, issue), posts to the "1005 Unpaid Invoices" bank, and AJCore-RA starts the Memo with `WO #<number>`. Work Orders shows Invoice = Not posted / Unpaid / Paid by matching that tag (one cached call per bank, last 12 months); Paid once the owner moves the entry to a real bank in Rentec. `/rentec?resource=invoices|transactions` redirects to Work Orders. The text below records the earlier tab design; its form, holding bank and status logic carry over.
+
+34. [x] Work Orders: Invoice column (status pill, amount, Pay ↗, Rentec ↗), Attach to the work order, Post (2026-12-10, untested).
+35. [x] Work Orders: Invoice filter All / Not posted / Unpaid / Paid (2026-12-10, untested).
+36. [x] Invoices tab removed from AJOps and the shared screen definition (2026-12-10).
+37. [ ] Pay link: kept at the end of Memo as " · Pay: <link>" (Rentec's API ignores Display As; tested 2026-12-10). Ref # has no API field.
+
 Decided 2026-12-10: invoices are designed in AJOps **Rentec → Transactions** (`/rentec?resource=transactions`). The tab's **New Expense** form is the starting point and becomes **New Invoice**. Rentec is the system of record for properties, vendors and expenses; there is no second invoice ledger in AJ. The design is being worked out step by step with the user; build only what has been agreed. This is RA's invoice variant from item 12; the generic Requests engine is still wanted for HOA.
 
 Today: the Transactions tab has a Property / Bank / Category filter and From/To dates (built 2026-12-10, untested). New Expense posts `records/expenses` (property, vendor, tenant, category, amount, payment type, date, check #, memo).

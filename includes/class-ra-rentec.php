@@ -1196,6 +1196,12 @@ class AJCore_RA_Rentec {
 		// Invoices: the vendor's pay link goes at the end of Memo ("text · Pay: https://..."). Rentec's API ignores
 		// Display As (description), so Memo is the only free-text field it keeps (tested live 2026-12-10).
 		if ( 'expenses' === $kind ) {
+			// Posted from a work order: "WO #<number>" leads the Memo, the only link Rentec keeps (see rentec_work_order_expenses).
+			$wo_number = absint( $request->get_param( 'wo_number' ) );
+			if ( $wo_number && ! preg_match( '/\bWO\s*#\s*' . $wo_number . '\b/i', (string) ( $payload['memo'] ?? '' ) ) ) {
+				$rest            = trim( (string) ( $payload['memo'] ?? '' ) );
+				$payload['memo'] = 'WO #' . $wo_number . ( '' !== $rest ? ' · ' . $rest : '' );
+			}
 			$pay_link = $this->clean_rentec_value( $request->get_param( 'pay_link' ), 'url' );
 			if ( '' !== $pay_link ) {
 				$payload['memo'] = '' !== trim( (string) ( $payload['memo'] ?? '' ) ) ? trim( $payload['memo'] ) . ' · Pay: ' . $pay_link : 'Pay: ' . $pay_link;
@@ -1664,7 +1670,12 @@ class AJCore_RA_Rentec {
 					if ( is_array( $vendor ) && ! empty( $vendor['vendor_id'] ) ) $vendors[ absint( $vendor['vendor_id'] ) ] = $vendor;
 				}
 			}
+			$wo_expenses = $this->rentec_work_order_expenses( $accounts[ $account ]['key'] );
 			foreach ( $rows as &$row ) {
+				// Invoice state: Not posted / Unpaid (posted to the Unpaid Invoices bank) / Paid (moved to a real bank).
+				$expense            = $wo_expenses[ (string) ( $row['wo_number'] ?? '' ) ] ?? null;
+				$row['_pay']        = $expense ? $expense['status'] : 'Not posted';
+				$row['_expense']    = $expense;
 				$property = $properties[ absint( $row['property_id'] ?? 0 ) ] ?? array();
 				$vendor   = $vendors[ absint( $row['vendor_id'] ?? 0 ) ] ?? array();
 				$city     = implode( ', ', array_filter( array_map( 'strval', array( $property['city'] ?? '', $property['state'] ?? '', $property['zip'] ?? '' ) ) ) );
@@ -1799,6 +1810,54 @@ class AJCore_RA_Rentec {
 	 *    counted twice. One request per bank, cached like any list; on a rate limit the banks fetched so far are returned.
 	 * Dates (from/to) narrow either mode; without them Rentec returns the last 12 months.
 	 */
+	/**
+	 * Work-order invoices: expenses posted from a work order carry "WO #<number>" in their Memo (Rentec keeps no
+	 * other link between the two). One call per active bank over the last 12 months (page 1, cached 2 min, the same
+	 * URLs as the bank sweep), newest match per work-order number. Unpaid = still on the "Unpaid Invoices" bank.
+	 *
+	 * @return array<string,array> wo_number => transaction_id, status, amount, date, memo, pay_url, bank
+	 */
+	private function rentec_work_order_expenses( $api_key ) {
+		$banks = $this->cached_rentec_for_ops( $this->rentec_list_url( 'banks' ), $api_key, 600 );
+		if ( is_wp_error( $banks ) ) {
+			return array();
+		}
+		$holding = $this->rentec_unpaid_bank_ids( $api_key );
+		$dates   = array( 'start_date' => gmdate( 'Y-m-d', strtotime( '-1 year +1 day' ) ), 'end_date' => gmdate( 'Y-m-d' ) );
+		$out     = array();
+		foreach ( (array) ( $banks['data'] ?? array() ) as $bank ) {
+			if ( ! is_array( $bank ) || empty( $bank['bank_id'] ) || ! empty( $bank['archived'] ) ) {
+				continue;
+			}
+			$body = $this->cached_rentec_for_ops( add_query_arg( array_merge( array( 'bank_id' => absint( $bank['bank_id'] ) ), $dates, array( 'page' => 1 ) ), 'https://secure.rentecdirect.com/api/v3/transactions' ), $api_key, 120 );
+			if ( is_wp_error( $body ) ) {
+				break; // usually the 60 requests/minute limit: show what was read
+			}
+			foreach ( (array) ( $body['data'] ?? array() ) as $row ) {
+				if ( ! is_array( $row ) || (float) ( $row['amount'] ?? 0 ) >= 0 || ! preg_match( '/\bWO\s*#\s*(\d+)/i', (string) ( $row['memo'] ?? '' ), $m ) ) {
+					continue;
+				}
+				$date = substr( (string) ( $row['transaction_time'] ?? '' ), 0, 10 );
+				if ( isset( $out[ $m[1] ] ) && strcmp( $out[ $m[1] ]['date'], $date ) > 0 ) {
+					continue;
+				}
+				$link        = preg_match( '#https?://\S+#i', (string) $row['memo'], $lm ) ? esc_url_raw( $lm[0], array( 'http', 'https' ) ) : '';
+				$out[ $m[1] ] = array(
+					'transaction_id' => absint( $row['transaction_id'] ?? 0 ),
+					'status'         => isset( $holding[ absint( $row['bank_id'] ?? 0 ) ] ) ? 'Unpaid' : 'Paid',
+					'amount'         => abs( (float) $row['amount'] ),
+					'date'           => $date,
+					'memo'           => sanitize_text_field( (string) $row['memo'] ),
+					'pay_url'        => $link,
+					'bank'           => sanitize_text_field( (string) ( $bank['account_name'] ?? '' ) ),
+					'property_id'    => absint( $row['property_id'] ?? 0 ),
+					'files'          => is_array( $row['files'] ?? null ) ? count( $row['files'] ) : 0,
+				);
+			}
+		}
+		return $out;
+	}
+
 	private function fetch_rentec_transactions_for_ops( WP_REST_Request $request, $api_key ) {
 		$filter = array();
 		foreach ( array( 'property_id', 'bank_id', 'category_id', 'renter_id' ) as $field ) {
