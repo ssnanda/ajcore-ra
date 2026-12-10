@@ -794,9 +794,29 @@ class AJCore_RA_Rentec {
 			return;
 		}
 		$resource = $this->rentec_resource_of( $url );
+		if ( 'transactions' === $resource || 'files' === $resource ) {
+			// Transaction lists are stored per bank/property and date range (dozens of copies); refetching them all made a
+			// save take ~10 s and risks the 60/min limit. Mark them out of date instead; each reloads when next viewed.
+			$this->expire_rentec_cache( 'transactions', $api_key );
+			if ( 'files' === $resource ) {
+				$this->refresh_rentec_cache_resources( array( 'files' ), $api_key );
+			}
+			return;
+		}
 		if ( isset( $map[ $resource ] ) ) {
 			$this->refresh_rentec_cache_resources( $map[ $resource ], $api_key );
 		}
+	}
+
+	/** Marks every stored copy of a resource out of date (kept as the fallback if Rentec fails); the next read refetches. */
+	private function expire_rentec_cache( $resource, $api_key ) {
+		global $wpdb;
+		$this->ensure_rentec_cache_table();
+		$wpdb->query( $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			"UPDATE `{$this->rentec_cache_table()}` SET synced_at = '2000-01-01 00:00:00' WHERE key_hash = %s AND resource = %s",
+			md5( $api_key ),
+			$resource
+		) );
 	}
 
 	private function refresh_rentec_cache_resources( array $resources, $api_key ) {
@@ -1196,8 +1216,10 @@ class AJCore_RA_Rentec {
 		if ( 'properties' === $kind && empty( $payload['address'] ) ) {
 			return new WP_Error( 'ajcore_rentec_required', __( 'Address is required.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
-		if ( 'expenses' === $kind && empty( $payload['property_id'] ) && empty( $payload['bank_id'] ) ) {
-			return new WP_Error( 'ajcore_rentec_required', __( 'A property or a bank account is required.', 'ajcore-ra' ), array( 'status' => 400 ) );
+		// An invoice belongs to exactly one property (2026-12-10); the bank alone is not enough now that it defaults to the
+		// "Unpaid Invoices" holding bank.
+		if ( 'expenses' === $kind && empty( $payload['property_id'] ) ) {
+			return new WP_Error( 'ajcore_rentec_required', __( 'Choose the property this invoice is for.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
 		if ( 'messages' === $kind && empty( $payload['renter_id'] ) && empty( $payload['prospect_id'] ) && empty( $payload['owner_id'] ) && empty( $payload['vendor_id'] ) ) {
 			return new WP_Error( 'ajcore_rentec_required', __( 'Choose who the message is for.', 'ajcore-ra' ), array( 'status' => 400 ) );
@@ -1731,7 +1753,7 @@ class AJCore_RA_Rentec {
 				'per_page' => $per_page,
 				'pages'    => $per_page > 0 ? max( 1, (int) ceil( count( $rows ) / $per_page ) ) : 1,
 				'filter'   => $body['_filter'] ?? null,
-				'summary'  => 'transactions' === $resource ? array_intersect_key( (array) ( $body['summary'] ?? array() ), array_flip( array( 'starting_balance', 'ending_balance', 'more_records' ) ) ) : null,
+				'summary'  => 'transactions' === $resource ? array_intersect_key( (array) ( $body['summary'] ?? array() ), array_flip( array( 'starting_balance', 'ending_balance', 'more_records', 'partial', 'unpaid_bank' ) ) ) : null,
 			)
 		);
 	}
@@ -1874,7 +1896,8 @@ class AJCore_RA_Rentec {
 		usort( $rows, static function ( $a, $b ) {
 			return strcmp( (string) ( $b['transaction_time'] ?? '' ), (string) ( $a['transaction_time'] ?? '' ) );
 		} );
-		$summary['records'] = count( $rows );
+		$summary['records']     = count( $rows );
+		$summary['unpaid_bank'] = ! empty( $holding );
 		return array( 'summary' => $summary, 'data' => $rows, '_filter' => $filter ? array_merge( $filter, $dates ) : array_merge( array( 'all' => 1 ), $dates ) );
 	}
 

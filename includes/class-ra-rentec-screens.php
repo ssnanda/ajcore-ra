@@ -68,7 +68,7 @@ class AJCore_RA_Rentec_Screens {
 				'columns' => array( '_tenant_name' => 'Tenant', '_address' => 'Property', 'lease_begin' => 'Lease Begin', 'lease_end' => 'Lease End', '_lease_state' => 'Lease', '_tenant_email' => 'Email', '_tenant_phone' => 'Phone' ),
 				'create' => 'leases',
 				'hint' => 'Policy data is not available from Rentec. This is the current lease roster pulled live from Rentec: who occupies which property and through when, which is the list insurance is tracked against.' ),
-			array( 'key' => 'transactions', 'label' => __( 'Transactions', 'ajcore-ra' ), 'fetch' => 'transactions',
+			array( 'key' => 'transactions', 'label' => __( 'Invoices', 'ajcore-ra' ), 'fetch' => 'transactions',
 				'columns' => array( 'transaction_time' => 'Date', '_status' => 'Status', 'category_name' => 'Category', '_property' => 'Property', 'memo' => 'Memo', 'check_num' => 'Ref', 'amount' => 'Amount', '_files' => 'Files', 'transaction_id' => 'ID' ),
 				'create' => 'expenses' ),
 			array( 'key' => 'files', 'label' => __( 'Files', 'ajcore-ra' ), 'fetch' => 'files',
@@ -86,6 +86,7 @@ class AJCore_RA_Rentec_Screens {
 
 	/**
 	 * Create forms. post: path under /ops/rentec. type: text|number|date|email|tel|textarea|select|checkbox|ref.
+	 * only (ref fields): the option labels to offer, in this order; everything else is left out.
 	 * ref: properties|tenants|vendors|owners|income_products|expense_products|banks (options loaded from Rentec; for ACH the
 	 * clients list only banks whose payment_types include ACH).
 	 * special: 'party' (message recipient search) or 'file' (file + attach-to) handled by each client.
@@ -149,13 +150,14 @@ class AJCore_RA_Rentec_Screens {
 			) ),
 			// Same fields and order as Rentec's own Post Expense screen; Category defaults to 0 = "0000 Uncategorized (Other)".
 			'expenses'   => array( 'title' => 'New Invoice', 'submit' => 'Save Invoice', 'post' => 'records/expenses', 'fields' => array(
-				$f( 'property_id', 'Property', 'ref', array( 'ref' => 'properties', 'wide' => true ) ),
+				$f( 'property_id', 'Property', 'ref', array( 'ref' => 'properties', 'wide' => true, 'required' => true ) ), // one property per invoice
 				$f( 'transaction_time', 'Date', 'date', array( 'default' => 'today' ) ),
 				$f( 'pmt_type', 'Payment Type', 'select', array( 'options' => $pay, 'required' => true, 'default' => 'CH' ) ),
 				$f( 'check_num', 'Check #' ),
 				$f( 'vendor_id', 'Payee', 'ref', array( 'ref' => 'vendors' ) ),
 				$f( 'bank_id', 'Bank', 'ref', array( 'ref' => 'banks' ) ),
-				$f( 'category_id', 'Category', 'ref', array( 'ref' => 'expense_products', 'required' => true, 'default' => '0' ) ),
+				// only: the invoice categories staff may pick (owner, 2026-12-10), names as in Rentec, case-insensitive, in this order.
+				$f( 'category_id', 'Category', 'ref', array( 'ref' => 'expense_products', 'required' => true, 'only' => array( 'Repairs', 'Cleaning and Maint', 'Supplies' ) ) ),
 				$f( 'memo', 'Memo', 'text', array( 'wide' => true ) ),
 				$f( 'amount', 'Amount', 'number', array( 'required' => true ) ),
 				$f( 'renter_id', 'Charge Tenant', 'ref', array( 'ref' => 'tenants' ) ),

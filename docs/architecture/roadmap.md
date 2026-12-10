@@ -84,7 +84,7 @@ Decided 2026-12-10: invoices are designed in AJOps **Rentec → Transactions** (
 Today: the Transactions tab has a Property / Bank / Category filter and From/To dates (built 2026-12-10, untested). New Expense posts `records/expenses` (property, vendor, tenant, category, amount, payment type, date, check #, memo).
 
 31. [x] Rename New Expense to New Invoice (2026-12-10, untested).
-32. [ ] Owner creates the "1005 Unpaid Invoices" bank in both Rentec accounts (MANSA SINGH LLC, Nanda and Company LLC).
+32. [x] "1005 Unpaid Invoices" bank created in both Rentec accounts (2026-12-10: bank 117925 MANSA SINGH LLC, 117926 Nanda and Company LLC; type Undeposited funds, so keep it out of deposits).
 33. [x] Status from the bank: invoices posted to Unpaid Invoices show as Unpaid; after paying, the owner changes the entry's bank in Rentec (the API cannot edit), and it shows as Paid. Unpaid / Paid / All switch, Status column, per-row Attach, Missing invoice filter (2026-12-10, untested).
 
 Decided so far (2026-12-10, built, untested):

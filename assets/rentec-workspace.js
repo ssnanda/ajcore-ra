@@ -356,7 +356,7 @@
 			html += '<label class="' + (f.wide ? 'wide' : '') + '">' + esc(f.label) + (f.required ? ' *' : '');
 			if (f.type === 'textarea') { html += '<textarea name="' + esc(f.name) + '" rows="' + (f.rows || 3) + '"' + req + '></textarea>'; }
 			else if (f.type === 'select') { html += '<select name="' + esc(f.name) + '"' + req + '>' + f.options.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(def) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select>'; }
-			else if (f.type === 'ref') { html += '<select name="' + esc(f.name) + '" data-ref="' + esc(f.ref) + '"' + req + '><option value="">Loading…</option></select>'; }
+			else if (f.type === 'ref') { html += '<select name="' + esc(f.name) + '" data-ref="' + esc(f.ref) + '" data-only="' + esc(JSON.stringify((f.only || []).map(function (n) { return String(n).toLowerCase(); }))) + '"' + req + '><option value="">Loading…</option></select>'; }
 			else { html += '<input name="' + esc(f.name) + '" type="' + esc(f.type) + '"' + (f.type === 'number' ? ' step="any"' : '') + (f.max ? ' maxlength="' + f.max + '"' : '') + ' value="' + esc(def) + '"' + req + '>'; }
 			html += '</label>';
 		});
@@ -376,7 +376,9 @@
 				var acct = f.elements.__account.value;
 				d.querySelectorAll('select[data-ref]').forEach(function (sel) {
 					sel.innerHTML = '<option value="">Loading…</option>';
+					var only = JSON.parse(sel.getAttribute('data-only') || '[]'); // schema `only`: offer just these labels, in order
 					loadRef(acct, sel.getAttribute('data-ref')).then(function (opts) {
+						if (only.length) { opts = only.flatMap(function (n) { return opts.filter(function (o) { return String(o[1]).replace(/ \((Other|Expense|Liability|Asset|Equity)\)$/, '').toLowerCase() === n; }); }); }
 						sel.innerHTML = '<option value="">—</option>' + opts.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('');
 					}).catch(function () { sel.innerHTML = '<option value="">—</option>'; });
 				});
