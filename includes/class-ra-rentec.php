@@ -35,6 +35,16 @@ class AJCore_RA_Rentec {
 	/** Request param => Rentec transactions param (verified live 2026-12-10; with neither, Rentec returns the last 12 months). */
 	const RENTEC_TX_DATE_PARAMS = array( 'from' => 'start_date', 'to' => 'end_date' );
 
+	/**
+	 * Property picker rules for the Transactions filter and the expense/invoice form (decided with the owner 2026-12-10).
+	 * Names compare case-insensitively with spaces/punctuation ignored. Groups show as the parent only; picking one lists
+	 * the parent's ledger, which is where building expenses are booked (unit rent stays on the units). Hidden parents
+	 * take their units with them. Other forms (leases, work orders) still see every unit.
+	 */
+	const RENTEC_PICKER_GROUPS = array( 'UPOS', 'SCPB', 'Federated Storage LLC' );
+	const RENTEC_PICKER_HIDDEN = array( 'Alliance Virtual Offices', 'UPOS_VO', 'OPUS_VO', 'OPUSVO', 'Registered Agent', 'Wozig' );
+	const RENTEC_PICKER_HIDDEN_CONTAINS = array( 'conference room' );
+
 	public static function instance() {
 		if ( null === self::$instance ) {
 			self::$instance = new self();
@@ -940,6 +950,39 @@ class AJCore_RA_Rentec {
 	}
 
 	/** Flatten Rentec multi-unit properties and inherit blank sub-unit addresses from the parent. */
+	/** Adds `_ledger_hidden` (true = leave out of the Transactions/expense property picker) per RENTEC_PICKER_* above. */
+	private function mark_rentec_ledger_picker( array $rows ) {
+		$key    = static function ( $name ) {
+			return preg_replace( '/[^a-z0-9]/', '', strtolower( (string) $name ) );
+		};
+		$groups = array_map( $key, (array) apply_filters( 'ajcore_ra_rentec_picker_groups', self::RENTEC_PICKER_GROUPS ) );
+		$hidden = array_map( $key, (array) apply_filters( 'ajcore_ra_rentec_picker_hidden', self::RENTEC_PICKER_HIDDEN ) );
+		$names  = array();
+		$parent = array();
+		foreach ( $rows as $row ) {
+			if ( is_array( $row ) && ! empty( $row['property_id'] ) ) {
+				$names[ absint( $row['property_id'] ) ]  = $key( $row['nickname'] ?? '' );
+				$parent[ absint( $row['property_id'] ) ] = absint( $row['sub_of'] ?? 0 );
+			}
+		}
+		foreach ( $rows as &$row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$hide = in_array( $key( $row['nickname'] ?? '' ), $hidden, true );
+			// Any ancestor that is hidden or a group hides this unit.
+			for ( $up = $parent[ absint( $row['property_id'] ?? 0 ) ] ?? 0, $depth = 0; $up && ! $hide && $depth < 10; $up = $parent[ $up ] ?? 0, $depth++ ) {
+				$hide = in_array( $names[ $up ] ?? '', $hidden, true ) || in_array( $names[ $up ] ?? '', $groups, true );
+			}
+			foreach ( self::RENTEC_PICKER_HIDDEN_CONTAINS as $needle ) {
+				$hide = $hide || false !== stripos( (string) ( $row['nickname'] ?? '' ), $needle );
+			}
+			$row['_ledger_hidden'] = $hide;
+		}
+		unset( $row );
+		return $rows;
+	}
+
 	private function flatten_rentec_properties_for_ops( $rows ) {
 		$flattened = array();
 		$collect = function ( $properties, $parent_id = 0 ) use ( &$collect, &$flattened ) {
@@ -1540,7 +1583,7 @@ class AJCore_RA_Rentec {
 			} );
 		}
 		if ( 'properties' === $resource ) {
-			$rows = $this->flatten_rentec_properties_for_ops( $rows );
+			$rows = $this->mark_rentec_ledger_picker( $this->flatten_rentec_properties_for_ops( $rows ) );
 			foreach ( $rows as &$row ) {
 				$city = implode( ', ', array_filter( array_map( 'strval', array( $row['city'] ?? '', $row['state'] ?? '', $row['zip'] ?? '' ) ) ) );
 				$row['_address'] = implode( ', ', array_filter( array_map( 'strval', array( $row['address'] ?? '', $city ) ) ) );

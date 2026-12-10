@@ -1,6 +1,6 @@
 # AJCore ecosystem roadmap
 
-Last updated: 2026-12-05. Numbers are stable; do not renumber.
+Last updated: 2026-12-10. Numbers are stable; do not renumber.
 
 ## Architecture (decided)
 
@@ -76,6 +76,18 @@ Placement (decided 2026-12-05): the generic engine is in AJCore (accounts, sync,
 28. [ ] M008: Asterisk / FreePBX
 29. [ ] M009: unified cross-provider management
 30. [ ] M010: evaluate AJPhone integration
+
+## Phase 5: Invoices in the Rentec Transactions tab
+
+Decided 2026-12-10: invoices are designed in AJOps **Rentec → Transactions** (`/rentec?resource=transactions`). The tab's **New Expense** form is the starting point and becomes **New Invoice**. Rentec is the system of record for properties, vendors and expenses; there is no second invoice ledger in AJ. The design is being worked out step by step with the user; build only what has been agreed. This is RA's invoice variant from item 12; the generic Requests engine is still wanted for HOA.
+
+Today: the Transactions tab has a Property / Bank / Category filter and From/To dates (built 2026-12-10, untested). New Expense posts `records/expenses` (property, vendor, tenant, category, amount, payment type, date, check #, memo).
+
+31. [ ] Rename New Expense to New Invoice. Further steps are to be designed.
+
+Facts (verified live 2026-12-10): Rentec lists transactions only with one of property_id, bank_id, category_id or renter_id, plus optional start_date/end_date (default: last 12 months), 300 per page. Each transaction carries a `files` list, so an invoice file may attach to the expense itself. Still to confirm: how the API attaches a file to a transaction.
+
+Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own flow; its unbuilt `posted` stage is unrelated for now.
 
 ## Notes
 
