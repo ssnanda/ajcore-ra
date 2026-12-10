@@ -593,6 +593,7 @@ class AJCore_RA_Rentec {
 	}
 
 	private function request_rentec_for_ops( $url, $api_key, $method = 'GET', $payload = null ) {
+		$this->rentec_live_calls++;
 		$args = array(
 			'method'      => $method,
 			'headers'     => array(
@@ -635,6 +636,9 @@ class AJCore_RA_Rentec {
 	// upload (only the affected lists). Rentec's API cannot edit existing records, so nothing else needs pushing.
 
 	private $rentec_bypass_cache = false;
+
+	/** Live Rentec calls made while answering this request (a screen read from the local copy makes none). */
+	private $rentec_live_calls = 0;
 
 	/** A stored copy older than this is treated as missing and re-fetched live (the background job normally keeps it far fresher). */
 	private function rentec_cache_max_age() {
@@ -1639,6 +1643,8 @@ class AJCore_RA_Rentec {
 
 
 	public function get_ops_rentec_resource( WP_REST_Request $request ) {
+		$started  = microtime( true );
+		$this->rentec_live_calls = 0;
 		$selected = $this->get_rentec_account_for_ops_request( $request );
 		if ( is_wp_error( $selected ) ) {
 			return $selected;
@@ -1865,6 +1871,8 @@ class AJCore_RA_Rentec {
 				'pages'    => $per_page > 0 ? max( 1, (int) ceil( count( $rows ) / $per_page ) ) : 1,
 				'filter'   => $body['_filter'] ?? null,
 				'summary'  => 'transactions' === $resource ? array_intersect_key( (array) ( $body['summary'] ?? array() ), array_flip( array( 'starting_balance', 'ending_balance', 'more_records', 'partial', 'unpaid_bank' ) ) ) : null,
+				// How this answer was made: 0 rentec_calls = served entirely from the local copy.
+				'timing'   => array( 'ms' => (int) round( ( microtime( true ) - $started ) * 1000 ), 'rentec_calls' => $this->rentec_live_calls ),
 			)
 		);
 	}
