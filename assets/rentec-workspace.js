@@ -330,6 +330,7 @@
 		if (ref === 'properties') { return fetchRows(acct, 'properties').then(function (rows) { return rows.map(function (r) { return [String(r.property_id), r._address || r.nickname || r.property_id]; }); }); }
 		if (ref === 'tenants') { return fetchRows(acct, 'tenants').then(function (rows) { return rows.map(function (r) { return [String(r.renter_id), personName(r) || ('Tenant #' + r.renter_id)]; }); }); }
 		if (ref === 'vendors') { return fetchRows(acct, 'vendors').then(function (rows) { return rows.map(function (r) { return [String(r.vendor_id), personName(r) || ('Vendor #' + r.vendor_id)]; }); }); }
+		if (ref === 'banks') { return fetchRows(acct, 'banks').then(function (rows) { return rows.filter(function (r) { return !r.archived; }).map(function (r) { var t = (r.payment_types || []).join(', '); return [String(r.bank_id), (r.account_name || r.bank_name || ('Bank #' + r.bank_id)) + (t ? ' (' + t + ')' : '')]; }); }); }
 		if (ref === 'owners') { return fetchRows(acct, 'owners').then(function (rows) { return rows.map(function (r) { return [String(r.owner_id), personName(r) || ('Owner #' + r.owner_id)]; }); }); }
 		return Promise.all([fetchRows(acct, 'accounts'), fetchRows(acct, 'products')]).then(function (res) {
 			var want = ref === 'income_products' ? 'I' : 'E', ids = {};

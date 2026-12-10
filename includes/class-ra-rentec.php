@@ -600,14 +600,20 @@ class AJCore_RA_Rentec {
 			$args['body'] = wp_json_encode( $payload );
 		}
 		$response = wp_remote_request( $url, $args );
+		// Upstream failures answer 424, not 502: the proxy in front of the live site swaps 502 bodies for its own
+		// "Bad Gateway" page, which hid Rentec's reason from AJOps. Rentec puts its reason in `error` (or `message`).
 		if ( is_wp_error( $response ) ) {
-			return new WP_Error( 'ajcore_rentec_request_failed', $response->get_error_message(), array( 'status' => 502 ) );
+			return new WP_Error( 'ajcore_rentec_request_failed', 'Rentec: ' . $response->get_error_message(), array( 'status' => 424 ) );
 		}
 		$status = (int) wp_remote_retrieve_response_code( $response );
 		$body   = json_decode( wp_remote_retrieve_body( $response ), true );
 		if ( $status < 200 || $status >= 300 || ! is_array( $body ) ) {
-			$message = isset( $body['message'] ) ? sanitize_text_field( (string) $body['message'] ) : sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status );
-			return new WP_Error( 'ajcore_rentec_response_failed', $message, array( 'status' => 502 ) );
+			$reason  = is_array( $body ) ? ( $body['error'] ?? $body['message'] ?? $body['errors'] ?? '' ) : '';
+			$reason  = is_array( $reason ) ? implode( '; ', array_map( 'strval', array_map( static function ( $item ) { return is_array( $item ) ? wp_json_encode( $item ) : $item; }, $reason ) ) ) : (string) $reason;
+			$message = '' !== $reason
+				? sprintf( __( 'Rentec (HTTP %1$d): %2$s', 'ajcore-ra' ), $status, sanitize_text_field( $reason ) )
+				: sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status );
+			return new WP_Error( 'ajcore_rentec_response_failed', $message, array( 'status' => 429 === $status ? 429 : 424 ) );
 		}
 		if ( 'GET' !== strtoupper( (string) $method ) ) {
 			$this->refresh_rentec_after_write( $url, $api_key );
@@ -950,7 +956,8 @@ class AJCore_RA_Rentec {
 	}
 
 	/** Flatten Rentec multi-unit properties and inherit blank sub-unit addresses from the parent. */
-	/** Adds `_ledger_hidden` (true = leave out of the Transactions/expense property picker) per RENTEC_PICKER_* above. */
+	/** Adds `_ledger_hidden` (true = leave out of the Transactions/expense property picker) and `_ledger_group` (the picker
+	 * group a unit belongs to, else 0) per RENTEC_PICKER_* above. */
 	private function mark_rentec_ledger_picker( array $rows ) {
 		$key    = static function ( $name ) {
 			return preg_replace( '/[^a-z0-9]/', '', strtolower( (string) $name ) );
@@ -969,15 +976,24 @@ class AJCore_RA_Rentec {
 			if ( ! is_array( $row ) ) {
 				continue;
 			}
-			$hide = in_array( $key( $row['nickname'] ?? '' ), $hidden, true );
-			// Any ancestor that is hidden or a group hides this unit.
+			$hide  = in_array( $key( $row['nickname'] ?? '' ), $hidden, true );
+			$group = 0;
+			// Any ancestor that is hidden or a group hides this unit; `_ledger_group` = the group's property_id.
 			for ( $up = $parent[ absint( $row['property_id'] ?? 0 ) ] ?? 0, $depth = 0; $up && ! $hide && $depth < 10; $up = $parent[ $up ] ?? 0, $depth++ ) {
-				$hide = in_array( $names[ $up ] ?? '', $hidden, true ) || in_array( $names[ $up ] ?? '', $groups, true );
+				if ( in_array( $names[ $up ] ?? '', $hidden, true ) ) {
+					$hide  = true;
+					$group = 0;
+				} elseif ( in_array( $names[ $up ] ?? '', $groups, true ) ) {
+					$group = $up;
+				}
 			}
 			foreach ( self::RENTEC_PICKER_HIDDEN_CONTAINS as $needle ) {
 				$hide = $hide || false !== stripos( (string) ( $row['nickname'] ?? '' ), $needle );
 			}
-			$row['_ledger_hidden'] = $hide;
+			// Excluded by name (or under an excluded parent): out everywhere. Otherwise a group's unit: hidden from the
+			// picker but its transactions count under the group in "All properties".
+			$row['_ledger_group']  = $hide ? 0 : $group;
+			$row['_ledger_hidden'] = $hide || $group;
 		}
 		unset( $row );
 		return $rows;
@@ -1132,6 +1148,20 @@ class AJCore_RA_Rentec {
 		if ( ! empty( $payload['transaction_time'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $payload['transaction_time'] ) ) {
 			$payload['transaction_time'] .= ' 12:00:00';
 		}
+		// ACH needs an ACH-enabled bank account in Rentec (bank `payment_types` includes ACH).
+		if ( 'expenses' === $kind && 'ACH' === ( $payload['pmt_type'] ?? '' ) ) {
+			if ( empty( $payload['bank_id'] ) ) {
+				return new WP_Error( 'ajcore_rentec_required', __( 'ACH needs an ACH-enabled bank account.', 'ajcore-ra' ), array( 'status' => 400 ) );
+			}
+			$banks = $this->cached_rentec_for_ops( $this->rentec_list_url( 'banks' ), $selected['account']['key'], 600 );
+			if ( ! is_wp_error( $banks ) ) {
+				foreach ( (array) ( $banks['data'] ?? array() ) as $bank ) {
+					if ( absint( $bank['bank_id'] ?? 0 ) === absint( $payload['bank_id'] ) && ! in_array( 'ACH', (array) ( $bank['payment_types'] ?? array() ), true ) ) {
+						return new WP_Error( 'ajcore_rentec_bank', __( 'That bank account is not ACH-enabled in Rentec.', 'ajcore-ra' ), array( 'status' => 400 ) );
+					}
+				}
+			}
+		}
 		foreach ( $spec['required'] as $field ) {
 			if ( ! isset( $payload[ $field ] ) || '' === $payload[ $field ] || 0 === $payload[ $field ] ) {
 				return new WP_Error( 'ajcore_rentec_required', sprintf( __( '%s is required.', 'ajcore-ra' ), $field ), array( 'status' => 400 ) );
@@ -1213,13 +1243,14 @@ class AJCore_RA_Rentec {
 			'timeout' => 45,
 		) );
 		if ( is_wp_error( $response ) ) {
-			return new WP_Error( 'ajcore_rentec_upload_failed', $response->get_error_message(), array( 'status' => 502 ) );
+			return new WP_Error( 'ajcore_rentec_upload_failed', 'Rentec: ' . $response->get_error_message(), array( 'status' => 424 ) );
 		}
 		$status        = (int) wp_remote_retrieve_response_code( $response );
 		$response_body = json_decode( wp_remote_retrieve_body( $response ), true );
 		if ( $status < 200 || $status >= 300 ) {
-			$message = isset( $response_body['message'] ) ? sanitize_text_field( (string) $response_body['message'] ) : sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status );
-			return new WP_Error( 'ajcore_rentec_upload_failed', $message, array( 'status' => 502 ) );
+			$reason  = is_array( $response_body ) ? (string) ( $response_body['error'] ?? $response_body['message'] ?? '' ) : '';
+			$message = '' !== $reason ? sprintf( __( 'Rentec (HTTP %1$d): %2$s', 'ajcore-ra' ), $status, sanitize_text_field( $reason ) ) : sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status );
+			return new WP_Error( 'ajcore_rentec_upload_failed', $message, array( 'status' => 424 ) ); // not 502: see request_rentec_for_ops()
 		}
 		$this->refresh_rentec_cache_resources( array( 'files', 'work_orders' ), $selected['account']['key'] );
 		return rest_ensure_response( is_array( $response_body ) ? $response_body : array( 'success' => true ) );
@@ -1674,9 +1705,14 @@ class AJCore_RA_Rentec {
 	}
 
 	/**
-	 * One filtered transactions ledger. Rentec requires exactly one of property_id, renter_id, bank_id or category_id
-	 * (unfiltered lists return HTTP 400) and pages at 300 rows; with no filter this returns no rows and no Rentec call,
-	 * so the tab can ask the user to pick one. Pages are followed up to a cap and stored like any other list.
+	 * Transactions for the Transactions tab. Rentec lists transactions only per property_id, renter_id, bank_id or
+	 * category_id (an unfiltered list is HTTP 400) and pages at 300 rows.
+	 *  - With a filter: that one ledger, up to 3 pages.
+	 *  - With none ("All properties"): page 1 of every active bank's ledger (every transaction is booked to a bank),
+	 *    keeping only rows that have a property and dropping properties the picker hides (virtual offices etc.); rows on
+	 *    units of a picker group are shown under the group. Deposits/transfers (no property) drop out, so nothing is
+	 *    counted twice. One request per bank, cached like any list; on a rate limit the banks fetched so far are returned.
+	 * Dates (from/to) narrow either mode; without them Rentec returns the last 12 months.
 	 */
 	private function fetch_rentec_transactions_for_ops( WP_REST_Request $request, $api_key ) {
 		$filter = array();
@@ -1687,58 +1723,101 @@ class AJCore_RA_Rentec {
 				break;
 			}
 		}
-		if ( ! $filter ) {
-			return array( 'summary' => array( 'records' => 0 ), 'data' => array(), '_filter' => null );
-		}
+		$dates = array();
 		foreach ( self::RENTEC_TX_DATE_PARAMS as $param => $field ) {
 			$date = sanitize_text_field( (string) $request->get_param( $param ) );
-			if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) ) {
-				$filter[ $field ] = $date;
+			if ( preg_match( '/^(19|20)\d{2}-\d{2}-\d{2}$/', $date ) ) {
+				$dates[ $field ] = $date;
 			}
 		}
-		$base    = add_query_arg( $filter, 'https://secure.rentecdirect.com/api/v3/transactions' );
-		$rows    = array();
-		$summary = array();
-		for ( $page = 1; $page <= 3; $page++ ) { // 3 x 300 rows: under the 1000-row list response cap and the 60 requests/minute key limit
-			$body = $this->cached_rentec_for_ops( add_query_arg( 'page', $page, $base ), $api_key, 120 );
-			if ( is_wp_error( $body ) ) {
-				if ( 1 === $page ) {
-					return $body;
-				}
-				break;
-			}
-			if ( 1 === $page ) {
-				$summary = (array) ( $body['summary'] ?? array() );
-			}
-			$rows = array_merge( $rows, (array) ( $body['data'] ?? array() ) );
-			if ( empty( $body['summary']['more_records'] ) ) {
-				$summary['more_records'] = false;
-				break;
-			}
-			$summary['more_records'] = true;
-		}
+		$base = 'https://secure.rentecdirect.com/api/v3/transactions';
 
-		// Rows carry only property_id; resolve addresses from the stored properties list (no extra live call when synced).
+		// Property names as the picker shows them, plus the picker rules.
 		$property_body = $this->cached_rentec_for_ops( $this->rentec_list_url( 'properties' ), $api_key, 600 );
 		$properties    = array();
 		if ( ! is_wp_error( $property_body ) ) {
-			foreach ( $this->flatten_rentec_properties_for_ops( $property_body['data'] ?? array() ) as $property ) {
+			foreach ( $this->mark_rentec_ledger_picker( $this->flatten_rentec_properties_for_ops( $property_body['data'] ?? array() ) ) as $property ) {
 				if ( is_array( $property ) && ! empty( $property['property_id'] ) ) {
-					$properties[ absint( $property['property_id'] ) ] = (string) ( $property['address'] ?? $property['nickname'] ?? '' );
+					$properties[ absint( $property['property_id'] ) ] = $property;
 				}
 			}
 		}
-		foreach ( $rows as &$row ) {
-			if ( is_array( $row ) ) {
-				$row['_property'] = sanitize_text_field( $properties[ absint( $row['property_id'] ?? 0 ) ] ?? '' );
+		$name_of = static function ( $property ) {
+			$name   = trim( (string) ( $property['nickname'] ?? '' ) );
+			$name   = '' !== $name ? $name : trim( (string) ( $property['address'] ?? '' ) );
+			$parent = trim( (string) ( $property['_parent_nickname'] ?? '' ) );
+			return ( '' !== $parent && $parent !== $name ? $parent . ' › ' : '' ) . $name;
+		};
+
+		$rows    = array();
+		$summary = array();
+		if ( $filter ) {
+			$url = add_query_arg( array_merge( $filter, $dates ), $base );
+			for ( $page = 1; $page <= 3; $page++ ) { // 3 x 300 rows: under the 1000-row list response cap and the 60 requests/minute key limit
+				$body = $this->cached_rentec_for_ops( add_query_arg( 'page', $page, $url ), $api_key, 120 );
+				if ( is_wp_error( $body ) ) {
+					if ( 1 === $page ) {
+						return $body;
+					}
+					break;
+				}
+				if ( 1 === $page ) {
+					$summary = (array) ( $body['summary'] ?? array() );
+				}
+				$rows = array_merge( $rows, (array) ( $body['data'] ?? array() ) );
+				$summary['more_records'] = ! empty( $body['summary']['more_records'] );
+				if ( ! $summary['more_records'] ) {
+					break;
+				}
 			}
+		} else {
+			$banks = $this->cached_rentec_for_ops( $this->rentec_list_url( 'banks' ), $api_key, 600 );
+			if ( is_wp_error( $banks ) ) {
+				return $banks;
+			}
+			$more    = false;
+			$partial = false;
+			foreach ( (array) ( $banks['data'] ?? array() ) as $bank ) {
+				if ( ! is_array( $bank ) || empty( $bank['bank_id'] ) || ! empty( $bank['archived'] ) ) {
+					continue;
+				}
+				$body = $this->cached_rentec_for_ops( add_query_arg( array_merge( array( 'bank_id' => absint( $bank['bank_id'] ) ), $dates, array( 'page' => 1 ) ), $base ), $api_key, 120 );
+				if ( is_wp_error( $body ) ) {
+					$partial = true; // usually Rentec's 60 requests/minute limit; show what we have
+					break;
+				}
+				$more = $more || ! empty( $body['summary']['more_records'] );
+				foreach ( (array) ( $body['data'] ?? array() ) as $row ) {
+					$pid = absint( is_array( $row ) ? ( $row['property_id'] ?? 0 ) : 0 );
+					if ( ! $pid ) {
+						continue; // deposits, transfers, bank fees: not tied to a property
+					}
+					$rows[ (string) ( $row['transaction_id'] ?? count( $rows ) ) ] = $row;
+				}
+			}
+			$rows    = array_values( $rows );
+			$summary = array( 'more_records' => $more, 'partial' => $partial );
+			// Leave out properties the picker hides; units of a group stay and are labelled with the group.
+			$rows = array_values( array_filter( $rows, function ( $row ) use ( $properties ) {
+				$property = $properties[ absint( $row['property_id'] ) ] ?? null;
+				return ! $property || empty( $property['_ledger_hidden'] ) || ! empty( $property['_ledger_group'] );
+			} ) );
+		}
+
+		foreach ( $rows as &$row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$property = $properties[ absint( $row['property_id'] ?? 0 ) ] ?? array();
+			$group    = ! empty( $property['_ledger_group'] ) ? ( $properties[ absint( $property['_ledger_group'] ) ] ?? array() ) : array();
+			$row['_property'] = sanitize_text_field( $property ? ( $group ? $name_of( $group ) : $name_of( $property ) ) : '' );
 		}
 		unset( $row );
 		usort( $rows, static function ( $a, $b ) {
 			return strcmp( (string) ( $b['transaction_time'] ?? '' ), (string) ( $a['transaction_time'] ?? '' ) );
 		} );
 		$summary['records'] = count( $rows );
-		return array( 'summary' => $summary, 'data' => $rows, '_filter' => $filter );
+		return array( 'summary' => $summary, 'data' => $rows, '_filter' => $filter ? array_merge( $filter, $dates ) : array_merge( array( 'all' => 1 ), $dates ) );
 	}
 
 	public function get_ops_rentec_tenant( WP_REST_Request $request ) {
@@ -2178,13 +2257,14 @@ class AJCore_RA_Rentec {
 			)
 		);
 		if ( is_wp_error( $response ) ) {
-			return new WP_Error( 'ajcore_rentec_upload_failed', $response->get_error_message(), array( 'status' => 502 ) );
+			return new WP_Error( 'ajcore_rentec_upload_failed', 'Rentec: ' . $response->get_error_message(), array( 'status' => 424 ) );
 		}
 		$status   = (int) wp_remote_retrieve_response_code( $response );
 		$response_body = json_decode( wp_remote_retrieve_body( $response ), true );
 		if ( $status < 200 || $status >= 300 ) {
-			$message = isset( $response_body['message'] ) ? sanitize_text_field( (string) $response_body['message'] ) : sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status );
-			return new WP_Error( 'ajcore_rentec_upload_failed', $message, array( 'status' => 502 ) );
+			$reason  = is_array( $response_body ) ? (string) ( $response_body['error'] ?? $response_body['message'] ?? '' ) : '';
+			$message = '' !== $reason ? sprintf( __( 'Rentec (HTTP %1$d): %2$s', 'ajcore-ra' ), $status, sanitize_text_field( $reason ) ) : sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status );
+			return new WP_Error( 'ajcore_rentec_upload_failed', $message, array( 'status' => 424 ) ); // not 502: see request_rentec_for_ops()
 		}
 		$this->refresh_rentec_cache_resources( array( 'files', 'work_orders' ), $selected['account']['key'] );
 		return rest_ensure_response( is_array( $response_body ) ? $response_body : array( 'success' => true ) );

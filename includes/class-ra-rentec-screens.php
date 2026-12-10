@@ -86,7 +86,8 @@ class AJCore_RA_Rentec_Screens {
 
 	/**
 	 * Create forms. post: path under /ops/rentec. type: text|number|date|email|tel|textarea|select|checkbox|ref.
-	 * ref: properties|tenants|vendors|owners|income_products|expense_products (options loaded from Rentec).
+	 * ref: properties|tenants|vendors|owners|income_products|expense_products|banks (options loaded from Rentec; for ACH the
+	 * clients list only banks whose payment_types include ACH).
 	 * special: 'party' (message recipient search) or 'file' (file + attach-to) handled by each client.
 	 */
 	private static function forms() {
@@ -152,6 +153,7 @@ class AJCore_RA_Rentec_Screens {
 				$f( 'category_id', 'Category', 'ref', array( 'ref' => 'expense_products', 'required' => true ) ),
 				$f( 'amount', 'Amount', 'number', array( 'required' => true ) ),
 				$f( 'pmt_type', 'Payment Type', 'select', array( 'options' => $pay, 'required' => true, 'default' => 'CH' ) ),
+				$f( 'bank_id', 'Bank Account', 'ref', array( 'ref' => 'banks' ) ),
 				$f( 'transaction_time', 'Date', 'date', array( 'default' => 'today' ) ), $f( 'check_num', 'Check #' ),
 				$f( 'memo', 'Memo', 'textarea', array( 'wide' => true ) ),
 			) ),
