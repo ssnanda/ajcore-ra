@@ -231,9 +231,11 @@ class AJCore_RA_WO_Vendor {
 			$admin = AJForms_Admin::$instance ? AJForms_Admin::$instance : new AJForms_Admin();
 			$kit   = method_exists( $admin, 'get_email_toolkit' ) ? $admin->get_email_toolkit() : null;
 		}
-		// The toolkit forces From through PHPMailer and picks the SMTP profile; plain wp_mail is the fallback.
+		// The profile marked Default on AJ Core Mail (the toolkit's own default is the metered customer one, which sends
+		// as this site's donotreply@, not the invoice mailbox). The toolkit forces From through PHPMailer.
+		$profile = function_exists( 'ajcore_default_mail_profile' ) ? ajcore_default_mail_profile( get_option( 'ajforms_settings', array() ) ) : '';
 		return $kit
-			? (bool) $kit['send']( $to, $subject, $body, $headers, $mailbox, $name, '' )
+			? (bool) $kit['send']( $to, $subject, $body, $headers, $mailbox, $name, $profile )
 			: (bool) wp_mail( $to, $subject, $body, array_merge( $headers, is_email( $mailbox ) ? array( 'From: ' . $name . ' <' . $mailbox . '>' ) : array() ) );
 	}
 
