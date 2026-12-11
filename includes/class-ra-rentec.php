@@ -637,7 +637,7 @@ class AJCore_RA_Rentec {
 
 	private $rentec_bypass_cache = false;
 
-	/** Unpaid expenses with no "WO #" in Memo, filled by rentec_work_order_expenses, used by match_unlinked_wo_expense. */
+	/** Expenses with no "WO #" in any text field, filled by rentec_work_order_expenses, used by match_unlinked_wo_expense. */
 	private $rentec_unlinked_wo_expenses = array();
 
 	/** Every expense read by rentec_work_order_expenses, keyed by transaction_id (for the work-order note link). */
@@ -1346,6 +1346,13 @@ class AJCore_RA_Rentec {
 		$record = $body['data'] ?? $body;
 		$note   = null;
 		if ( 'expenses' === $kind && ! empty( $wo_number ) ) {
+			$posted = is_array( $record ) && isset( $record[0] ) && is_array( $record[0] ) ? $record[0] : $record; // one record or a list of one
+			$txn_id = is_array( $posted ) ? absint( $posted['transaction_id'] ?? preg_replace( '/\D+/', '', (string) ( $posted['id'] ?? '' ) ) ) : 0;
+			if ( $txn_id ) { // the link is kept even if the Memo is edited in Rentec later
+				$links                        = $this->rentec_wo_links( $selected['account']['key'] );
+				$links[ (string) $wo_number ] = $txn_id;
+				$this->save_rentec_wo_links( $selected['account']['key'], $links );
+			}
 			$note = $this->note_posted_invoice_on_work_order( $wo_number, absint( $request->get_param( 'workorder_id' ) ), $payload, is_array( $record ) ? $record : array(), $selected['account']['key'] );
 		}
 		return rest_ensure_response( array( 'success' => true, 'account' => $selected['id'], 'record' => $record, 'note' => $note ) );
@@ -1397,7 +1404,9 @@ class AJCore_RA_Rentec {
 		$bank     = $name_from( $this->rentec_list_url( 'banks' ), 'bank_id', $bank_id, 'account_name' );
 		$unpaid   = $bank_id && isset( $this->rentec_unpaid_bank_ids( $api_key )[ $bank_id ] );
 		$types    = array( 'CH' => 'Check', 'PCH' => 'Printed check', 'CA' => 'Cash', 'CR' => 'Credit card', 'O' => 'Other', 'ACH' => 'ACH' );
-		$txn_id   = absint( $record['transaction_id'] ?? $record['id'] ?? 0 );
+		$record   = isset( $record[0] ) && is_array( $record[0] ) ? $record[0] : $record; // one record or a list of one
+		$txn_id   = absint( $record['transaction_id'] ?? preg_replace( '/\D+/', '', (string) ( $record['id'] ?? '' ) ) );
+		$pay_link = preg_match( '#https?://\S+#i', (string) ( $payload['memo'] ?? '' ), $pm ) ? $pm[0] : '';
 		$user     = wp_get_current_user();
 		$lines    = array(
 			sprintf( 'INVOICE POSTED%s — expense created in Rentec and attached to the property.', $unpaid ? ' (UNPAID)' : '' ),
@@ -1406,7 +1415,9 @@ class AJCore_RA_Rentec {
 			'' !== $category ? 'Category: ' . $category : '',
 			'' !== $bank ? 'Bank: ' . $bank . ( $unpaid ? ' (holding bank until paid)' : '' ) : '',
 			'Date: ' . substr( (string) ( $payload['transaction_time'] ?? gmdate( 'Y-m-d' ) ), 0, 10 ) . ' · Payment type: ' . ( $types[ $payload['pmt_type'] ?? '' ] ?? (string) ( $payload['pmt_type'] ?? '' ) ) . ( ! empty( $payload['check_num'] ) ? ' · Check #' . $payload['check_num'] : '' ),
-			$txn_id ? 'Rentec transaction #' . $txn_id : '',
+			// "Rentec transaction #<id>" also links the invoice to this work order (wo_expense_from_notes): keep the wording.
+			$txn_id ? 'Rentec transaction #' . $txn_id . ': https://secure.rentecdirect.com/owners/edit_transaction.php?transaction_id=' . $txn_id . ( $property_id ? '&ref_property_id=' . $property_id : '' ) : 'Rentec transaction: ID not returned by Rentec',
+			'' !== $pay_link ? 'Pay link: ' . $pay_link : '',
 			'Memo: ' . (string) ( $payload['memo'] ?? '' ),
 			$property_id ? 'Property: ' . ( '' !== $property ? $property . ' — ' : '' ) . 'https://secure.rentecdirect.com/owners/property_account.php?property_id=' . $property_id . ' (the transaction is on this property ledger)' : '',
 			'Posted from AJOps' . ( $user && $user->exists() ? ' by ' . $user->display_name : '' ) . ' on ' . current_time( 'Y-m-d g:i a' ) . '.',
@@ -1800,17 +1811,39 @@ class AJCore_RA_Rentec {
 		}
 		$rows = isset( $body['data'] ) && is_array( $body['data'] ) ? $body['data'] : array();
 		if ( 'work_orders' === $resource ) {
-			$wo_expenses = $this->rentec_work_order_expenses( $accounts[ $account ]['key'] );
-			// No "WO #" invoice (the Memo was edited in Rentec): link through the work order's own "INVOICE POSTED" note
-			// ("Rentec transaction #<id>", written on Post), else an Unpaid one by property + cost (+ vendor).
+			$api_key     = $accounts[ $account ]['key'];
+			$wo_expenses = $this->rentec_work_order_expenses( $api_key );
+			// Link order: 1) the saved link (kept once found, so later Memo/bank/status edits in Rentec cannot break it);
+			// 2) "WO #" in the transaction's text; 3) the work order's own "INVOICE POSTED" note ("Rentec transaction
+			// #<id>", written on Post); 4) an expense with no "WO #" by property + cost (+ vendor). New links are saved.
+			$saved   = $this->rentec_wo_links( $api_key );
+			$changed = false;
 			foreach ( $rows as $row ) {
 				$number = (string) ( is_array( $row ) ? ( $row['wo_number'] ?? '' ) : '' );
-				if ( '' !== $number && ! isset( $wo_expenses[ $number ] ) ) {
-					$match = $this->wo_expense_from_notes( $row, $accounts[ $account ]['key'] ) ?? $this->match_unlinked_wo_expense( $row );
+				if ( '' === $number ) {
+					continue;
+				}
+				$match = null;
+				if ( isset( $saved[ $number ] ) ) {
+					$match = $this->rentec_wo_expenses_by_txn[ $saved[ $number ] ] ?? null;
 					if ( $match ) {
-						$wo_expenses[ $number ] = $match;
+						$this->take_unlinked_wo_expense( $match['transaction_id'] );
 					}
 				}
+				if ( ! $match && ! isset( $wo_expenses[ $number ] ) ) {
+					$match = $this->wo_expense_from_notes( $row, $api_key ) ?? $this->match_unlinked_wo_expense( $row );
+				}
+				if ( $match ) {
+					$wo_expenses[ $number ] = $match;
+				}
+				$txn = absint( $wo_expenses[ $number ]['transaction_id'] ?? 0 );
+				if ( $txn && ( $saved[ $number ] ?? 0 ) !== $txn ) {
+					$saved[ $number ] = $txn;
+					$changed          = true;
+				}
+			}
+			if ( $changed ) {
+				$this->save_rentec_wo_links( $api_key, $saved );
 			}
 			// A work order whose invoice is still Unpaid stays listed whatever its status (e.g. Closed but not yet paid).
 			$rows = array_values(
@@ -2064,9 +2097,17 @@ class AJCore_RA_Rentec {
 				if ( $item['transaction_id'] ) {
 					$this->rentec_wo_expenses_by_txn[ $item['transaction_id'] ] = $item;
 				}
-				if ( ! preg_match( '/\bWO\s*#\s*(\d+)/i', (string) ( $row['memo'] ?? '' ), $m ) ) {
-					// No "WO #" (e.g. the Memo was replaced in Rentec): kept for match_unlinked_wo_expense.
-					if ( 'Unpaid' === $item['status'] && $item['property_id'] ) {
+				// "WO #<n>" in Memo, or in any other text Rentec returns for the transaction (e.g. Ref # / Display As,
+				// typed in Rentec by staff; the API cannot write those, so they are only read here).
+				$texts = array( (string) ( $row['memo'] ?? '' ) );
+				foreach ( $row as $key => $value ) {
+					if ( 'memo' !== $key && is_string( $value ) ) {
+						$texts[] = $value;
+					}
+				}
+				if ( ! preg_match( '/\bWO\s*#\s*(\d+)/i', implode( "\n", $texts ), $m ) ) {
+					// No "WO #" anywhere (e.g. the Memo was replaced in Rentec): kept for match_unlinked_wo_expense.
+					if ( $item['property_id'] ) {
 						$this->rentec_unlinked_wo_expenses[] = $item;
 					}
 					continue;
@@ -2081,6 +2122,35 @@ class AJCore_RA_Rentec {
 	}
 
 	/**
+	 * Saved work-order → invoice links for one Rentec account: wo_number => transaction_id. Kept in an option (not
+	 * autoloaded) so a link survives later edits in Rentec (Memo replaced, bank changed on payment, WO closed).
+	 */
+	private function rentec_wo_links( $api_key ) {
+		$all = get_option( 'ajcore_ra_rentec_wo_links', array() );
+		$out = array();
+		foreach ( (array) ( is_array( $all ) ? ( $all[ md5( $api_key ) ] ?? array() ) : array() ) as $number => $txn ) {
+			$out[ (string) $number ] = absint( $txn );
+		}
+		return $out;
+	}
+
+	private function save_rentec_wo_links( $api_key, array $links ) {
+		$all = get_option( 'ajcore_ra_rentec_wo_links', array() );
+		$all = is_array( $all ) ? $all : array();
+		$all[ md5( $api_key ) ] = array_filter( array_map( 'absint', $links ) );
+		update_option( 'ajcore_ra_rentec_wo_links', $all, false );
+	}
+
+	/** Removes an expense from the no-"WO #" pool, so the cost fallback cannot also give it to another work order. */
+	private function take_unlinked_wo_expense( $transaction_id ) {
+		foreach ( $this->rentec_unlinked_wo_expenses as $index => $unlinked ) {
+			if ( $unlinked['transaction_id'] === absint( $transaction_id ) ) {
+				unset( $this->rentec_unlinked_wo_expenses[ $index ] );
+			}
+		}
+	}
+
+	/**
 	 * The invoice named in a work order's "INVOICE POSTED" note ("Rentec transaction #<id>"), paid or unpaid, or null.
 	 */
 	private function wo_expense_from_notes( array $work_order, $api_key ) {
@@ -2088,11 +2158,7 @@ class AJCore_RA_Rentec {
 		foreach ( $this->cached_work_order_notes( absint( $work_order['workorder_id'] ?? 0 ), $api_key, 50 ) as $note ) {
 			if ( preg_match( '/Rentec transaction #\s*(\d+)/i', $note['text'], $m ) && isset( $this->rentec_wo_expenses_by_txn[ absint( $m[1] ) ] ) ) {
 				$expense = $this->rentec_wo_expenses_by_txn[ absint( $m[1] ) ];
-				foreach ( $this->rentec_unlinked_wo_expenses as $index => $unlinked ) {
-					if ( $unlinked['transaction_id'] === $expense['transaction_id'] ) {
-						unset( $this->rentec_unlinked_wo_expenses[ $index ] ); // not offered to the cost fallback again
-					}
-				}
+				$this->take_unlinked_wo_expense( $expense['transaction_id'] );
 				return $expense;
 			}
 		}
@@ -2100,7 +2166,7 @@ class AJCore_RA_Rentec {
 	}
 
 	/**
-	 * Fallback link for a work order with no "WO #" invoice: an Unpaid expense with no "WO #" in its Memo on the same
+	 * Fallback link for a work order with no "WO #" invoice: an expense (Unpaid or Paid) with no "WO #" on the same
 	 * property, for the work order's cost, from the same vendor when both name one, dated on/after the work order was
 	 * received. Each expense links to one work order at most (it is taken out of the pool).
 	 *
