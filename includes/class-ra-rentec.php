@@ -637,6 +637,12 @@ class AJCore_RA_Rentec {
 
 	private $rentec_bypass_cache = false;
 
+	/** Unpaid expenses with no "WO #" in Memo, filled by rentec_work_order_expenses, used by match_unlinked_wo_expense. */
+	private $rentec_unlinked_wo_expenses = array();
+
+	/** Every expense read by rentec_work_order_expenses, keyed by transaction_id (for the work-order note link). */
+	private $rentec_wo_expenses_by_txn = array();
+
 	/** Live Rentec calls made while answering this request (a screen read from the local copy makes none). */
 	private $rentec_live_calls = 0;
 
@@ -1794,10 +1800,27 @@ class AJCore_RA_Rentec {
 		}
 		$rows = isset( $body['data'] ) && is_array( $body['data'] ) ? $body['data'] : array();
 		if ( 'work_orders' === $resource ) {
+			$wo_expenses = $this->rentec_work_order_expenses( $accounts[ $account ]['key'] );
+			// No "WO #" invoice (the Memo was edited in Rentec): link through the work order's own "INVOICE POSTED" note
+			// ("Rentec transaction #<id>", written on Post), else an Unpaid one by property + cost (+ vendor).
+			foreach ( $rows as $row ) {
+				$number = (string) ( is_array( $row ) ? ( $row['wo_number'] ?? '' ) : '' );
+				if ( '' !== $number && ! isset( $wo_expenses[ $number ] ) ) {
+					$match = $this->wo_expense_from_notes( $row, $accounts[ $account ]['key'] ) ?? $this->match_unlinked_wo_expense( $row );
+					if ( $match ) {
+						$wo_expenses[ $number ] = $match;
+					}
+				}
+			}
+			// A work order whose invoice is still Unpaid stays listed whatever its status (e.g. Closed but not yet paid).
 			$rows = array_values(
 				array_filter(
 					$rows,
-					function ( $row ) use ( $statuses ) {
+					function ( $row ) use ( $statuses, $wo_expenses ) {
+						$expense = $wo_expenses[ (string) ( $row['wo_number'] ?? '' ) ] ?? null;
+						if ( $expense && 'Paid' !== $expense['status'] ) {
+							return true;
+						}
 						$status = (string) ( $row['status'] ?? '' );
 						if ( 'Unassigned' === $status ) {
 							$status = 'OpenU';
@@ -1835,7 +1858,6 @@ class AJCore_RA_Rentec {
 					if ( is_array( $vendor ) && ! empty( $vendor['vendor_id'] ) ) $vendors[ absint( $vendor['vendor_id'] ) ] = $vendor;
 				}
 			}
-			$wo_expenses = $this->rentec_work_order_expenses( $accounts[ $account ]['key'] );
 			// Files attached to each work order, from the synced files list (an invoice on file = INV).
 			$wo_files   = array();
 			$files_body = $this->cached_rentec_for_ops( $this->rentec_list_url( 'files' ), $accounts[ $account ]['key'] );
@@ -2001,6 +2023,8 @@ class AJCore_RA_Rentec {
 	 * @return array<string,array> wo_number => transaction_id, status, amount, date, memo, pay_url, bank
 	 */
 	private function rentec_work_order_expenses( $api_key ) {
+		$this->rentec_unlinked_wo_expenses = array();
+		$this->rentec_wo_expenses_by_txn   = array();
 		$banks = $this->cached_rentec_for_ops( $this->rentec_list_url( 'banks' ), $api_key, 600 );
 		if ( is_wp_error( $banks ) ) {
 			return array();
@@ -2020,28 +2044,86 @@ class AJCore_RA_Rentec {
 				break; // usually the 60 requests/minute limit: show what was read
 			}
 			foreach ( (array) ( $body['data'] ?? array() ) as $row ) {
-				if ( ! is_array( $row ) || (float) ( $row['amount'] ?? 0 ) >= 0 || ! preg_match( '/\bWO\s*#\s*(\d+)/i', (string) ( $row['memo'] ?? '' ), $m ) ) {
+				if ( ! is_array( $row ) || (float) ( $row['amount'] ?? 0 ) >= 0 ) {
 					continue;
 				}
 				$date = substr( (string) ( $row['transaction_time'] ?? '' ), 0, 10 );
-				if ( isset( $out[ $m[1] ] ) && strcmp( $out[ $m[1] ]['date'], $date ) > 0 ) {
-					continue;
-				}
-				$link        = preg_match( '#https?://\S+#i', (string) $row['memo'], $lm ) ? esc_url_raw( $lm[0], array( 'http', 'https' ) ) : '';
-				$out[ $m[1] ] = array(
+				$link = preg_match( '#https?://\S+#i', (string) ( $row['memo'] ?? '' ), $lm ) ? esc_url_raw( $lm[0], array( 'http', 'https' ) ) : '';
+				$item = array(
 					'transaction_id' => absint( $row['transaction_id'] ?? 0 ),
 					'status'         => isset( $holding[ absint( $row['bank_id'] ?? 0 ) ] ) ? 'Unpaid' : 'Paid',
 					'amount'         => abs( (float) $row['amount'] ),
 					'date'           => $date,
-					'memo'           => sanitize_text_field( (string) $row['memo'] ),
+					'memo'           => sanitize_text_field( (string) ( $row['memo'] ?? '' ) ),
 					'pay_url'        => $link,
 					'bank'           => sanitize_text_field( (string) ( $bank['account_name'] ?? '' ) ),
 					'property_id'    => absint( $row['property_id'] ?? 0 ),
+					'vendor_id'      => absint( $row['vendor_id'] ?? 0 ),
 					'files'          => is_array( $row['files'] ?? null ) ? count( $row['files'] ) : 0,
 				);
+				if ( $item['transaction_id'] ) {
+					$this->rentec_wo_expenses_by_txn[ $item['transaction_id'] ] = $item;
+				}
+				if ( ! preg_match( '/\bWO\s*#\s*(\d+)/i', (string) ( $row['memo'] ?? '' ), $m ) ) {
+					// No "WO #" (e.g. the Memo was replaced in Rentec): kept for match_unlinked_wo_expense.
+					if ( 'Unpaid' === $item['status'] && $item['property_id'] ) {
+						$this->rentec_unlinked_wo_expenses[] = $item;
+					}
+					continue;
+				}
+				if ( isset( $out[ $m[1] ] ) && strcmp( $out[ $m[1] ]['date'], $date ) > 0 ) {
+					continue;
+				}
+				$out[ $m[1] ] = $item;
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * The invoice named in a work order's "INVOICE POSTED" note ("Rentec transaction #<id>"), paid or unpaid, or null.
+	 */
+	private function wo_expense_from_notes( array $work_order, $api_key ) {
+		// Reads the stored copy of the work order only (no Rentec call), newest notes first.
+		foreach ( $this->cached_work_order_notes( absint( $work_order['workorder_id'] ?? 0 ), $api_key, 50 ) as $note ) {
+			if ( preg_match( '/Rentec transaction #\s*(\d+)/i', $note['text'], $m ) && isset( $this->rentec_wo_expenses_by_txn[ absint( $m[1] ) ] ) ) {
+				$expense = $this->rentec_wo_expenses_by_txn[ absint( $m[1] ) ];
+				foreach ( $this->rentec_unlinked_wo_expenses as $index => $unlinked ) {
+					if ( $unlinked['transaction_id'] === $expense['transaction_id'] ) {
+						unset( $this->rentec_unlinked_wo_expenses[ $index ] ); // not offered to the cost fallback again
+					}
+				}
+				return $expense;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Fallback link for a work order with no "WO #" invoice: an Unpaid expense with no "WO #" in its Memo on the same
+	 * property, for the work order's cost, from the same vendor when both name one, dated on/after the work order was
+	 * received. Each expense links to one work order at most (it is taken out of the pool).
+	 *
+	 * @return array|null The expense, as rentec_work_order_expenses gives it, or null.
+	 */
+	private function match_unlinked_wo_expense( array $work_order ) {
+		$cost     = round( (float) ( $work_order['cost'] ?? 0 ), 2 );
+		$property = absint( $work_order['property_id'] ?? 0 );
+		$vendor   = absint( $work_order['vendor_id'] ?? 0 );
+		$received = substr( (string) ( $work_order['date_received'] ?? '' ), 0, 10 );
+		if ( $cost <= 0 || ! $property ) {
+			return null;
+		}
+		foreach ( $this->rentec_unlinked_wo_expenses as $index => $expense ) {
+			if ( $expense['property_id'] !== $property || round( $expense['amount'], 2 ) !== $cost
+				|| ( $vendor && $expense['vendor_id'] && $expense['vendor_id'] !== $vendor )
+				|| ( '' !== $received && strcmp( $expense['date'], $received ) < 0 ) ) {
+				continue;
+			}
+			unset( $this->rentec_unlinked_wo_expenses[ $index ] );
+			return $expense;
+		}
+		return null;
 	}
 
 	/**
