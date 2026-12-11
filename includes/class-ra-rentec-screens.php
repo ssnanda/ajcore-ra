@@ -46,10 +46,6 @@ class AJCore_RA_Rentec_Screens {
 			array( 'key' => 'work_orders', 'label' => __( 'Work Orders', 'ajcore-ra' ), 'fetch' => 'work_orders',
 				'columns' => array( 'date_received' => 'Received', '_wo_status' => 'Workflow', 'wo_number' => '#', 'status' => 'Status', '_property_renter' => 'Property · Tenant', '_description' => 'Issue', '_assigned_to' => 'Assigned To', 'cost' => 'Cost', '_notes' => 'Notes' ),
 				'badge' => array( 'key' => 'work_orders', 'title' => 'Open work orders' ), 'create' => 'work_order', 'filter' => 'work_order_statuses', 'detail' => 'work_order', 'row_notes' => 'work_order' ),
-			// Invoices: expenses on the Unpaid Invoices bank plus every work-order invoice ("WO #" in Memo), paid or not.
-			array( 'key' => 'invoices', 'label' => __( 'Invoices', 'ajcore-ra' ), 'fetch' => 'invoices',
-				'columns' => array( '_date' => 'Date', '_inv_status' => 'Inv', '_wo_number' => 'WO', '_property' => 'Property', '_vendor' => 'Vendor', '_amount' => 'Amount', '_memo' => 'Memo', '_bank' => 'Bank' ),
-				'create' => 'expenses' ),
 			array( 'key' => 'properties', 'label' => __( 'Properties', 'ajcore-ra' ), 'fetch' => 'properties',
 				'columns' => array( 'property_id' => 'ID', 'nickname' => 'Nickname', '_address' => 'Address', 'ptype' => 'Type', 'monthly_rent' => 'Rent', 'security_dep' => 'Deposit', 'owner_id' => 'Owner ID' ),
 				'badge' => array( 'key' => 'properties', 'title' => 'Vacant units' ), 'create' => 'properties' ),
