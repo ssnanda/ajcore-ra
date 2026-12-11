@@ -85,6 +85,10 @@ Placement (decided 2026-12-05): the generic engine is in AJCore (accounts, sync,
 35. [x] Work Orders: Invoice filter All / Not posted / Unpaid / Paid (2026-12-10, untested).
 36. [x] Invoices tab removed from AJOps and the shared screen definition (2026-12-10).
 37. [ ] Pay link: kept at the end of Memo as " · Pay: <link>" (Rentec's API ignores Display As; tested 2026-12-10). Ref # has no API field.
+38. [x] Invoices tab back as its own tab (2026-12-10, untested): Unpaid Invoices bank + every "WO #" expense; links to the work order; "No WO" highlighted. Replaces item 36.
+39. [x] Work orders with no posted invoice highlighted; the UNPD/PAID pill opens the Invoices tab filtered to that WO (2026-12-10, untested).
+40. [x] Post adds a private note on the work order: amount, vendor, category, bank, date, transaction #, memo, Rentec property link (2026-12-10, untested).
+41. [x] New Work Order sets Status and Cost at creation (Rentec 405s every work-order update, tested live on WO #446) (2026-12-10, untested).
 
 Decided 2026-12-10: invoices are designed in AJOps **Rentec → Transactions** (`/rentec?resource=transactions`). The tab's **New Expense** form is the starting point and becomes **New Invoice**. Rentec is the system of record for properties, vendors and expenses; there is no second invoice ledger in AJ. The design is being worked out step by step with the user; build only what has been agreed. This is RA's invoice variant from item 12; the generic Requests engine is still wanted for HOA.
 

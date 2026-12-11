@@ -1337,7 +1337,77 @@ class AJCore_RA_Rentec {
 		if ( is_wp_error( $body ) ) {
 			return $body;
 		}
-		return rest_ensure_response( array( 'success' => true, 'account' => $selected['id'], 'record' => $body['data'] ?? $body ) );
+		$record = $body['data'] ?? $body;
+		$note   = null;
+		if ( 'expenses' === $kind && ! empty( $wo_number ) ) {
+			$note = $this->note_posted_invoice_on_work_order( $wo_number, absint( $request->get_param( 'workorder_id' ) ), $payload, is_array( $record ) ? $record : array(), $selected['account']['key'] );
+		}
+		return rest_ensure_response( array( 'success' => true, 'account' => $selected['id'], 'record' => $record, 'note' => $note ) );
+	}
+
+	/**
+	 * After an invoice is posted from a work order: a note on that work order recording exactly what was created, so
+	 * Rentec's own work-order screen shows it. Returns 'added', 'skipped' (work order not found) or the error text;
+	 * a failed note never fails the post.
+	 */
+	private function note_posted_invoice_on_work_order( $wo_number, $workorder_id, array $payload, array $record, $api_key ) {
+		$name_from = function ( $url, $id_field, $id, $label ) use ( $api_key ) {
+			if ( ! $id ) {
+				return '';
+			}
+			$body = $this->cached_rentec_for_ops( $url, $api_key );
+			foreach ( is_wp_error( $body ) ? array() : (array) ( $body['data'] ?? array() ) as $row ) {
+				if ( is_array( $row ) && absint( $row[ $id_field ] ?? 0 ) === absint( $id ) ) {
+					return is_callable( $label ) ? $label( $row ) : (string) ( $row[ $label ] ?? '' );
+				}
+			}
+			return '';
+		};
+		if ( ! $workorder_id ) {
+			$workorder_id = absint( $name_from( $this->rentec_list_url( 'work_orders' ), 'wo_number', $wo_number, 'workorder_id' ) );
+		}
+		if ( ! $workorder_id ) {
+			return 'skipped';
+		}
+		$property_id = absint( $payload['property_id'] ?? 0 );
+		$property    = '';
+		if ( $property_id ) {
+			$body = $this->cached_rentec_for_ops( $this->rentec_list_url( 'properties' ), $api_key );
+			foreach ( is_wp_error( $body ) ? array() : $this->flatten_rentec_properties_for_ops( $body['data'] ?? array() ) as $row ) {
+				if ( absint( $row['property_id'] ?? 0 ) === $property_id ) {
+					$property = trim( implode( ', ', array_filter( array( (string) ( $row['nickname'] ?? '' ), (string) ( $row['address'] ?? '' ) ) ) ) );
+					break;
+				}
+			}
+		}
+		$vendor   = $name_from( $this->rentec_list_url( 'vendors' ), 'vendor_id', $payload['vendor_id'] ?? 0, static function ( $row ) {
+			return (string) ( ( $row['name'] ?? '' ) ?: ( $row['company'] ?? '' ) ?: ( $row['contact'] ?? '' ) );
+		} );
+		$category = '';
+		if ( isset( $payload['category_id'] ) ) {
+			$category = 0 === (int) $payload['category_id'] ? 'Uncategorized' : $name_from( $this->rentec_list_url( 'accounts' ), 'category_id', $payload['category_id'], 'name' );
+		}
+		$bank_id  = absint( $payload['bank_id'] ?? 0 );
+		$bank     = $name_from( $this->rentec_list_url( 'banks' ), 'bank_id', $bank_id, 'account_name' );
+		$unpaid   = $bank_id && isset( $this->rentec_unpaid_bank_ids( $api_key )[ $bank_id ] );
+		$types    = array( 'CH' => 'Check', 'PCH' => 'Printed check', 'CA' => 'Cash', 'CR' => 'Credit card', 'O' => 'Other', 'ACH' => 'ACH' );
+		$txn_id   = absint( $record['transaction_id'] ?? $record['id'] ?? 0 );
+		$user     = wp_get_current_user();
+		$lines    = array(
+			sprintf( 'INVOICE POSTED%s — expense created in Rentec and attached to the property.', $unpaid ? ' (UNPAID)' : '' ),
+			'Amount: $' . number_format( abs( (float) ( $payload['amount'] ?? 0 ) ), 2 ),
+			'' !== $vendor ? 'Vendor: ' . $vendor : '',
+			'' !== $category ? 'Category: ' . $category : '',
+			'' !== $bank ? 'Bank: ' . $bank . ( $unpaid ? ' (holding bank until paid)' : '' ) : '',
+			'Date: ' . substr( (string) ( $payload['transaction_time'] ?? gmdate( 'Y-m-d' ) ), 0, 10 ) . ' · Payment type: ' . ( $types[ $payload['pmt_type'] ?? '' ] ?? (string) ( $payload['pmt_type'] ?? '' ) ) . ( ! empty( $payload['check_num'] ) ? ' · Check #' . $payload['check_num'] : '' ),
+			$txn_id ? 'Rentec transaction #' . $txn_id : '',
+			'Memo: ' . (string) ( $payload['memo'] ?? '' ),
+			$property_id ? 'Property: ' . ( '' !== $property ? $property . ' — ' : '' ) . 'https://secure.rentecdirect.com/owners/property_account.php?property_id=' . $property_id . ' (the transaction is on this property ledger)' : '',
+			'Posted from AJOps' . ( $user && $user->exists() ? ' by ' . $user->display_name : '' ) . ' on ' . current_time( 'Y-m-d g:i a' ) . '.',
+		);
+		$note = implode( "\n", array_filter( $lines, 'strlen' ) );
+		$sent = $this->request_rentec_for_ops( 'https://secure.rentecdirect.com/api/v3/work_orders/' . $workorder_id . '/notes', $api_key, 'POST', array( 'note' => $note, 'private' => true ) ); // staff-only: amounts and vendor
+		return is_wp_error( $sent ) ? $sent->get_error_message() : 'added';
 	}
 
 	public function add_ops_rentec_entity_note( WP_REST_Request $request ) {
@@ -1688,7 +1758,7 @@ class AJCore_RA_Rentec {
 		// (confirmed against the published OpenAPI spec) — so the closest real thing the API can
 		// give that screen is the lease roster: who currently occupies which property, and for how
 		// long. That is the list renters insurance is tracked against.
-		$allowed_resources = array( 'tenants', 'leads', 'vendors', 'transactions', 'work_orders', 'files', 'messages', 'leases', 'properties', 'owners', 'accounts', 'products', 'applications', 'banks' );
+		$allowed_resources = array( 'invoices', 'tenants', 'leads', 'vendors', 'transactions', 'work_orders', 'files', 'messages', 'leases', 'properties', 'owners', 'accounts', 'products', 'applications', 'banks' );
 		$resource          = sanitize_key( (string) $request->get_param( 'resource' ) );
 		if ( ! in_array( $resource, $allowed_resources, true ) ) {
 			$resource = 'work_orders';
@@ -1714,6 +1784,8 @@ class AJCore_RA_Rentec {
 		$this->rentec_bypass_cache = rest_sanitize_boolean( $request->get_param( 'refresh' ) );
 		if ( 'transactions' === $resource ) {
 			$body = $this->fetch_rentec_transactions_for_ops( $request, $accounts[ $account ]['key'] );
+		} elseif ( 'invoices' === $resource ) {
+			$body = $this->rentec_invoices_for_ops( $accounts[ $account ]['key'] );
 		} else {
 			$body = $this->cached_rentec_for_ops( $url, $accounts[ $account ]['key'], 120 );
 		}
@@ -1970,6 +2042,44 @@ class AJCore_RA_Rentec {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Invoices tab: every expense still on the "Unpaid Invoices" bank (linked to a work order or not), plus every expense
+	 * whose Memo carries "WO #<n>" (paid ones too). Reads the same synced bank ledgers as the work-order link, so no
+	 * Rentec call on load. Each row says which work order it belongs to (_wo_number/_workorder_id), or none.
+	 */
+	private function rentec_invoices_for_ops( $api_key ) {
+		$body = $this->fetch_rentec_transactions_for_ops( new WP_REST_Request( 'GET', '/' ), $api_key );
+		if ( is_wp_error( $body ) ) {
+			return $body;
+		}
+		$work_orders = array();
+		$wo_body     = $this->cached_rentec_for_ops( $this->rentec_list_url( 'work_orders' ), $api_key );
+		foreach ( is_wp_error( $wo_body ) ? array() : (array) ( $wo_body['data'] ?? array() ) as $wo ) {
+			if ( is_array( $wo ) && ! empty( $wo['wo_number'] ) ) {
+				$work_orders[ (string) $wo['wo_number'] ] = $wo;
+			}
+		}
+		$rows = array();
+		foreach ( (array) ( $body['data'] ?? array() ) as $row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$wo_number = preg_match( '/\bWO\s*#\s*(\d+)/i', (string) ( $row['memo'] ?? '' ), $m ) ? $m[1] : '';
+			if ( 'Unpaid' !== ( $row['_status'] ?? '' ) && '' === $wo_number ) {
+				continue; // a paid expense that never came from a work order is just ledger history
+			}
+			$wo                    = '' !== $wo_number ? ( $work_orders[ $wo_number ] ?? array() ) : array();
+			$row['_inv_status']    = 'Unpaid' === ( $row['_status'] ?? '' ) ? 'UNPD' : 'PAID';
+			$row['_wo_number']     = $wo_number;
+			$row['_workorder_id']  = absint( $wo['workorder_id'] ?? 0 );
+			$row['_wo_issue']      = sanitize_text_field( (string) ( $wo['short_desc'] ?? '' ) );
+			$row['_wo_state']      = sanitize_text_field( (string) ( $wo['status'] ?? '' ) );
+			$row['_date']          = substr( (string) ( $row['transaction_time'] ?? '' ), 0, 10 );
+			$rows[]                = $row;
+		}
+		return array( 'summary' => array( 'records' => count( $rows ) ), 'data' => $rows );
 	}
 
 	private function fetch_rentec_transactions_for_ops( WP_REST_Request $request, $api_key ) {
