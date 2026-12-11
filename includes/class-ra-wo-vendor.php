@@ -5,7 +5,9 @@
  * The vendor opens the link from the email and can accept, reject, comment, attach files, mark the job fixed and send
  * the invoice with how to get paid. Everything lands on one timeline, shown on the AJOps work order page.
  *
- *  - Links and timeline rows live in the portal DB; files in uploads/ajcore-ra-wo-files of the site that sent the link.
+ *  - Links and timeline rows live in the portal DB; files in uploads/ajcore-ra-wo-files of the Master site.
+ *  - The link can carry another site's domain (Client Portal → Rentec → "Vendor link site"): that site's AJCore relays the
+ *    page from here (AJCore_Page_Relay).
  *  - Opening the link never changes anything (mail scanners open links): only the page's buttons (POST) do.
  *  - Vendor replies and staff comments to the vendor are also copied to the Rentec work order as private notes, in the
  *    background, so the public page never waits for (or uses up) Rentec's rate limit.
@@ -120,6 +122,42 @@ class AJCore_RA_WO_Vendor {
 		}
 	}
 
+	/** Company name vendors see: the From name, and who staff replies come from on the page. */
+	public static function sender_name() {
+		$name = trim( (string) ( AJCore_RA_Rentec::instance()->get_settings()['rentec_vendor_sender_name'] ?? '' ) );
+		return sanitize_text_field( (string) apply_filters( 'ajcore_ra_rentec_vendor_mailbox_name', '' !== $name ? $name : 'Invoices' ) );
+	}
+
+	/** "intlord.com" / "https://intlord.com/x" → "https://intlord.com/"; '' when not a site address. */
+	public static function normalize_site( $site ) {
+		$site = trim( (string) $site );
+		$host = (string) wp_parse_url( preg_match( '#^https?://#i', $site ) ? $site : 'https://' . $site, PHP_URL_HOST );
+		return preg_match( '/^[a-z0-9.-]+\.[a-z]{2,}$/i', $host ) ? 'https://' . strtolower( $host ) . '/' : '';
+	}
+
+	/**
+	 * Site new vendor links use: the configured one when it really answers with our page, else this site. The answer is
+	 * remembered for a day; a failure is checked again on the next email.
+	 */
+	public static function link_site( $recheck = false ) {
+		$site = self::normalize_site( AJCore_RA_Rentec::instance()->get_settings()['rentec_vendor_link_site'] ?? '' );
+		$home = home_url( '/' );
+		if ( '' === $site || wp_parse_url( $site, PHP_URL_HOST ) === wp_parse_url( $home, PHP_URL_HOST ) ) {
+			return $home;
+		}
+		if ( ! $recheck && get_transient( 'ajcore_ra_wo_link_site' ) === $site ) {
+			return $site;
+		}
+		// An unknown link, asked through the other site: only a working relay returns both marks.
+		$answer = wp_remote_get( add_query_arg( 'ajra_wo', 'check' . wp_rand(), $site ), array( 'timeout' => 10, 'redirection' => 0 ) );
+		if ( ! is_wp_error( $answer ) && wp_remote_retrieve_header( $answer, 'x-ajcore-relay' ) && wp_remote_retrieve_header( $answer, 'x-ajcore-page' ) ) {
+			set_transient( 'ajcore_ra_wo_link_site', $site, DAY_IN_SECONDS );
+			return $site;
+		}
+		delete_transient( 'ajcore_ra_wo_link_site' );
+		return $home;
+	}
+
 	private static function link_url( $link ) {
 		return add_query_arg( 'ajra_wo', $link->token, trailingslashit( $link->site_url ) );
 	}
@@ -169,7 +207,12 @@ class AJCore_RA_WO_Vendor {
 		sort( $emails );
 		$emails  = implode( ', ', $emails );
 		$current = self::active_link( $account, $workorder_id );
+		$site    = self::link_site();
 		if ( $current && $current->to_email === $emails ) {
+			if ( $current->site_url !== $site ) { // same private link, other domain; the old address keeps working
+				self::db()->update( self::t( 'links' ), array( 'site_url' => $site ), array( 'id' => $current->id ) );
+				$current->site_url = $site;
+			}
 			$current->vendor_name = $vendor_name ? $vendor_name : $current->vendor_name;
 			return $current;
 		}
@@ -184,7 +227,7 @@ class AJCore_RA_WO_Vendor {
 			'to_email'     => $emails,
 			'body'         => '',
 			'status'       => 'draft',
-			'site_url'     => home_url( '/' ),
+			'site_url'     => $site,
 			'sent_at'      => $now,
 			'updated_at'   => $now,
 		) );
@@ -225,7 +268,7 @@ class AJCore_RA_WO_Vendor {
 	 */
 	public static function send_mail( array $to, $subject, $body ) {
 		$mailbox = self::mailbox();
-		$name    = sanitize_text_field( (string) apply_filters( 'ajcore_ra_rentec_vendor_mailbox_name', 'Invoices' ) );
+		$name    = self::sender_name();
 		$headers = array( 'Content-Type: text/plain; charset=UTF-8' );
 		if ( is_email( $mailbox ) ) {
 			$headers[] = 'Reply-To: ' . $name . ' <' . $mailbox . '>';
@@ -235,7 +278,7 @@ class AJCore_RA_WO_Vendor {
 			$admin = AJForms_Admin::$instance ? AJForms_Admin::$instance : new AJForms_Admin();
 			$kit   = method_exists( $admin, 'get_email_toolkit' ) ? $admin->get_email_toolkit() : null;
 		}
-		// Client Portal → Rentec → "Send vendor emails through". The toolkit forces From to the invoice mailbox, so the
+		// Client Portal → Rentec → Vendor emails → "Send through". The toolkit forces From to the invoice mailbox, so the
 		// profile's own From (donotreply@…) is not used; its provider only has to allow the mailbox's domain.
 		$profile = AJCore_RA_Rentec::vendor_mail_profile();
 		$reason  = '';
@@ -449,7 +492,7 @@ class AJCore_RA_WO_Vendor {
 			$old   = wp_unslash( $_POST );
 			$error = self::handle_post( $link, $old );
 			if ( '' === $error ) {
-				wp_safe_redirect( add_query_arg( 'saved', '1', self::link_url( $link ) ), 303 );
+				wp_redirect( add_query_arg( 'saved', '1', self::link_url( $link ) ), 303 ); // phpcs:ignore WordPress.Security.SafeRedirect -- our own link, maybe on the relay site
 				exit;
 			}
 		}
@@ -469,6 +512,7 @@ class AJCore_RA_WO_Vendor {
 		header( 'X-Robots-Tag: noindex, nofollow' );
 		header( 'Referrer-Policy: no-referrer' );
 		header( 'X-Frame-Options: DENY' );
+		header( 'X-AJCore-Page: 1' ); // tells a relaying site this is the real page (AJCore_Page_Relay)
 	}
 
 	/** @return string Error message, or '' when saved. */
@@ -539,6 +583,9 @@ class AJCore_RA_WO_Vendor {
 	private static function collect_uploads() {
 		$types = array( 'pdf' => 'application/pdf', 'jpg|jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'gif' => 'image/gif', 'heic' => 'image/heic' );
 		$out   = array();
+		if ( ! empty( $_POST['relay_upload_error'] ) && is_string( $_POST['relay_upload_error'] ) ) { // phpcs:ignore WordPress.Security
+			return sanitize_file_name( wp_unslash( $_POST['relay_upload_error'] ) ) . ' did not upload (15 MB maximum). Please attach your files again.'; // phpcs:ignore WordPress.Security
+		}
 		foreach ( array( 'invoice', 'photos' ) as $field ) {
 			$set = $_FILES[ $field ] ?? null; // phpcs:ignore WordPress.Security
 			if ( ! is_array( $set ) || ! is_array( $set['name'] ?? null ) ) {
@@ -617,6 +664,7 @@ class AJCore_RA_WO_Vendor {
 		}
 		status_header( 404 );
 		nocache_headers();
+		header( 'X-AJCore-Page: 1' );
 		exit;
 	}
 
@@ -630,19 +678,28 @@ class AJCore_RA_WO_Vendor {
 		$pills = array( 'awaiting' => 'Waiting for your answer', 'accepted' => 'Accepted', 'rejected' => 'Rejected', 'fixed' => 'Fixed' );
 		$title = '' !== $link->subject ? $link->subject : 'WO #' . $link->wo_number;
 		// The message as emailed, minus the link back to this page.
-		$job = trim( preg_replace( '/^.*(?:\n)?' . preg_quote( self::link_url( $link ), '/' ) . '\s*$/m', '', $link->body ) );
+		$job = str_replace( "\r\n", "\n", $link->body );
+		$job = trim( preg_replace( '/^.*(?:\n)?\S*ajra_wo=' . preg_quote( $link->token, '/' ) . '[ \t]*$/m', '', $job ) );
 
 		ob_start();
 		?>
-		<div class="card">
+		<div class="card head">
 			<span class="pill <?php echo esc_attr( $link->status ); ?>"><?php echo esc_html( $pills[ $link->status ] ?? $link->status ); ?></span>
 			<h1><?php echo esc_html( $title ); ?></h1>
 			<?php if ( $saved && '' === $error ) : ?><p class="ok">Thank you. Your update was sent.</p><?php endif; ?>
 			<?php if ( '' !== $error ) : ?><p class="error" role="alert"><?php echo esc_html( $error ); ?></p><?php endif; ?>
-			<details <?php echo 'fixed' === $link->status ? '' : 'open'; ?>><summary>Work order details</summary><div class="text"><?php echo make_clickable( esc_html( $job ) ); // phpcs:ignore WordPress.Security.EscapeOutput ?></div></details>
 		</div>
 
-		<form class="card" method="post" enctype="multipart/form-data" action="<?php echo esc_url( self::link_url( $link ) ); ?>">
+		<details class="card job" <?php echo 'fixed' === $link->status ? '' : 'open'; ?>><summary>Work order details</summary><div class="sections"><?php
+			// One block per paragraph; a block starting with CAPITALS (PROPERTY, BILL TO…) gets that line as its heading.
+			foreach ( preg_split( '/\n\s*\n/', $job ) as $section ) {
+				$lines   = explode( "\n", trim( $section ), 2 );
+				$heading = (bool) preg_match( '/^[A-Z]{2,}(?: [A-Z]{2,})*(?=[:,(\s]|$)/', $lines[0] );
+				echo '<div class="text' . ( $heading ? ' block' : '' ) . '">' . ( $heading ? '<b>' . make_clickable( esc_html( $lines[0] ) ) . "</b>\n" . make_clickable( esc_html( $lines[1] ?? '' ) ) : make_clickable( esc_html( trim( $section ) ) ) ) . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput
+			}
+		?></div></details>
+
+		<form class="card update" id="update" method="post" enctype="multipart/form-data" action="<?php echo esc_url( self::link_url( $link ) ); ?>">
 			<?php $can_bill = in_array( $link->status, array( 'accepted', 'fixed' ), true ); ?>
 			<h2><?php echo esc_html( 'accepted' === $link->status ? 'Finished? Send us the details' : ( 'fixed' === $link->status ? 'Add a comment or invoice' : 'Can you take this job?' ) ); ?></h2>
 			<label>Comment
@@ -676,7 +733,16 @@ class AJCore_RA_WO_Vendor {
 			</div>
 		</form>
 
-		<div class="card">
+		<?php if ( 'fixed' !== $link->status ) : // phones: the main buttons stay on screen until the form's own are visible ?>
+			<div class="bar" id="bar">
+				<?php if ( 'accepted' === $link->status ) : ?><a class="go" href="#update">Mark Fixed / Send Invoice</a><?php else : ?>
+					<button class="go" form="update" name="do" value="accepted">Accept</button>
+					<?php if ( 'awaiting' === $link->status ) : ?><button class="no" form="update" name="do" value="rejected">Reject</button><?php endif; ?>
+				<?php endif; ?>
+			</div>
+		<?php endif; ?>
+
+		<div class="card timeline">
 			<h2>Timeline</h2>
 			<ol>
 			<?php
@@ -685,7 +751,7 @@ class AJCore_RA_WO_Vendor {
 				// Staff show as the office, not by name; the emailed text is already under Work order details.
 				?>
 				<li>
-					<b><?php echo esc_html( 'vendor' === $event->actor ? $event->actor_name : 'Property management' ); ?></b> <?php echo esc_html( $verbs[ $event->type ] ?? $event->type ); ?>
+					<b><?php echo esc_html( 'vendor' === $event->actor ? $event->actor_name : self::sender_name() ); ?></b> <?php echo esc_html( $verbs[ $event->type ] ?? $event->type ); ?>
 					<small><?php echo esc_html( get_date_from_gmt( $event->created_at, 'M j, Y g:i A' ) ); ?></small>
 					<?php if ( 'sent' !== $event->type && '' !== $event->body ) : ?><div class="text"><?php echo esc_html( $event->body ); ?></div><?php endif; ?>
 					<?php if ( '' !== $event->pay_method ) : ?><div class="text">Pay by: <?php echo esc_html( ( $methods[ $event->pay_method ]['label'] ?? '' ) . ( '' !== $event->pay_detail ? ' · ' . $event->pay_detail : '' ) ); ?></div><?php endif; ?>
@@ -720,10 +786,14 @@ class AJCore_RA_WO_Vendor {
 				if (event.submitter) { event.submitter.textContent = 'Sending…'; }
 			});
 			window.addEventListener('pageshow', function () { sent = false; });
+			var bar = document.getElementById('bar');
+			if (bar && 'IntersectionObserver' in window) {
+				new IntersectionObserver(function (entries) { bar.hidden = entries[0].isIntersecting; }).observe(form.querySelector('.buttons'));
+			}
 		})();
 		</script>
 		<?php
-		self::render_shell( $title, ob_get_clean() );
+		self::render_shell( $title, '<div class="layout">' . ob_get_clean() . '</div>' );
 	}
 
 	private static function render_shell( $title, $html ) {
@@ -732,15 +802,16 @@ class AJCore_RA_WO_Vendor {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <title><?php echo esc_html( $title ); ?></title>
 <style>
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:#f3f4f6;color:#1f2937;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:680px;margin:0 auto;padding:16px}
+main{max-width:1280px;margin:0 auto;padding:16px}
+.layout{display:flex;flex-direction:column;padding-bottom:80px}
 .card{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:18px;margin-bottom:16px}
-h1{font-size:20px;line-height:1.3;margin:10px 0}h2{font-size:17px;margin:0 0 12px}
+h1{font-size:20px;line-height:1.3;margin:10px 0 0}h2{font-size:17px;margin:0 0 12px}
 .text{white-space:pre-line;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:600;margin-bottom:8px}
 .pill{display:inline-block;border-radius:99px;padding:2px 10px;font-size:13px;font-weight:600;background:#fef3c7;color:#92400e}
 .pill.accepted{background:#dbeafe;color:#1e40af}.pill.fixed{background:#dcfce7;color:#166534}.pill.rejected{background:#fee2e2;color:#991b1b}
@@ -751,6 +822,13 @@ textarea,select,input[type=file]{display:block;width:100%;margin-top:4px;padding
 button.go{background:#15803d;border-color:#15803d;color:#fff}button.no{border-color:#b91c1c;color:#b91c1c}
 .ok{background:#dcfce7;color:#166534;padding:10px;border-radius:8px}.error{background:#fee2e2;color:#991b1b;padding:10px;border-radius:8px}
 ol{list-style:none;margin:0;padding:0}li{border-left:2px solid #d1d5db;padding:0 0 14px 14px}small{color:#6b7280;margin-left:6px}a{color:#1d4ed8;overflow-wrap:anywhere}
+
+.sections{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px 28px}.sections>.text{grid-column:1/-1}.sections>.block{grid-column:auto}
+.bar{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;gap:10px;padding:10px 16px calc(10px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #d1d5db}
+.bar a.go{flex:1;text-align:center;min-height:46px;padding:10px 14px;border-radius:8px;background:#15803d;color:#fff;font-weight:600;text-decoration:none}
+@media(min-width:900px){main{padding:24px}.bar{display:none}h1{font-size:24px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 400px;grid-template-rows:auto auto 1fr;grid-template-areas:"head head" "job update" "timeline update";column-gap:20px;align-items:start;padding-bottom:0}
+.head{grid-area:head}.job{grid-area:job}.timeline{grid-area:timeline}.update{grid-area:update;position:sticky;top:16px}}
 </style>
 </head>
 <body><main><?php echo $html; // phpcs:ignore WordPress.Security.EscapeOutput -- built and escaped above ?></main></body>

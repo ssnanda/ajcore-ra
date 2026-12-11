@@ -89,7 +89,7 @@ class AJCore_RA_Rentec {
 	// ── settings ────────────────────────────────────────────────────────────────
 
 	private static function keys() {
-		return array( 'rentec_enabled', 'rentec_api_key', 'rentec_account_label_1', 'rentec_api_key_2', 'rentec_account_label_2', 'rentec_account_number_1', 'rentec_account_number_2', 'rentec_vendor_mail_profile' );
+		return array( 'rentec_enabled', 'rentec_api_key', 'rentec_account_label_1', 'rentec_api_key_2', 'rentec_account_label_2', 'rentec_account_number_1', 'rentec_account_number_2', 'rentec_vendor_mail_profile', 'rentec_vendor_sender_name', 'rentec_vendor_link_site' );
 	}
 
 	private static function defaults() {
@@ -102,6 +102,8 @@ class AJCore_RA_Rentec {
 			'rentec_account_number_1' => '', // the # in Rentec's account menu, for links (rentec_web_base)
 			'rentec_account_number_2' => '',
 			'rentec_vendor_mail_profile' => 'smtp2', // AJ Core Mail profile for vendor emails; 'default' = its Default radio
+			'rentec_vendor_sender_name'  => 'Nanda and Company LLC',
+			'rentec_vendor_link_site'    => 'https://intlord.com/', // blank = this site; used only once it answers (link_site)
 		);
 	}
 
@@ -350,6 +352,12 @@ class AJCore_RA_Rentec {
 		if ( isset( self::vendor_mail_profiles()[ $profile ] ) ) {
 			$settings['rentec_vendor_mail_profile'] = $profile;
 		}
+		if ( isset( $_POST['rentec_vendor_sender_name'] ) ) {
+			$settings['rentec_vendor_sender_name'] = trim( sanitize_text_field( wp_unslash( $_POST['rentec_vendor_sender_name'] ) ) );
+		}
+		if ( isset( $_POST['rentec_vendor_link_site'] ) ) {
+			$settings['rentec_vendor_link_site'] = AJCore_RA_WO_Vendor::normalize_site( sanitize_text_field( wp_unslash( $_POST['rentec_vendor_link_site'] ) ) );
+		}
 		$log_extra = array( 'enabled' => $settings['rentec_enabled'] );
 		foreach ( self::secret_keys() as $field ) {
 			$new = isset( $_POST[ $field ] ) ? trim( sanitize_text_field( wp_unslash( $_POST[ $field ] ) ) ) : '';
@@ -359,6 +367,7 @@ class AJCore_RA_Rentec {
 			$log_extra[ 'posted_' . $field ] = '' !== $new ? 'new' : 'blank';
 		}
 		$this->store( $settings, $log_extra );
+		AJCore_RA_WO_Vendor::link_site( true );
 		wp_safe_redirect( add_query_arg( array( 'page' => 'ajforms-client-portal', 'tab' => self::TAB, 'saved' => 1 ), admin_url( 'admin.php' ) ) );
 		exit;
 	}
@@ -646,6 +655,44 @@ class AJCore_RA_Rentec {
 			}
 			$rows = isset( $body['data'] ) && is_array( $body['data'] ) ? $body['data'] : ( array_values( $body ) === $body ? $body : array() );
 			$out[ (string) $id ] = array( 'label' => (string) $account['label'], 'rows' => $rows );
+		}
+		return $out;
+	}
+
+	/**
+	 * Residential units per account, from the synced property list: account id => property_id => array( label, address ).
+	 * Residential = neither the unit nor any parent has Rentec's "commercial" type or is a RENTEC_PICKER_HIDDEN name
+	 * (so no UPOS, virtual office, storage or registered agent). WP_Error when Rentec is off.
+	 */
+	public static function residential_units() {
+		$accounts = self::rows_for_sync( 'properties' );
+		if ( is_wp_error( $accounts ) ) {
+			return $accounts;
+		}
+		$key    = static function ( $name ) {
+			return preg_replace( '/[^a-z0-9]/', '', strtolower( (string) $name ) );
+		};
+		$hidden = array_map( $key, (array) apply_filters( 'ajcore_ra_rentec_picker_hidden', self::RENTEC_PICKER_HIDDEN ) );
+		$out    = array();
+		foreach ( $accounts as $account => $data ) {
+			$by_id = array();
+			foreach ( self::instance()->flatten_rentec_properties_for_ops( $data['rows'] ) as $row ) {
+				$by_id[ absint( $row['property_id'] ?? 0 ) ] = $row;
+			}
+			$out[ $account ] = array();
+			foreach ( $by_id as $id => $row ) {
+				$skip = ! $id;
+				for ( $up = $id, $depth = 0; $up && isset( $by_id[ $up ] ) && ! $skip && $depth < 10; $up = absint( $by_id[ $up ]['sub_of'] ?? 0 ), $depth++ ) {
+					$skip = 'commercial' === strtolower( trim( (string) ( $by_id[ $up ]['ptype'] ?? '' ) ) ) || in_array( $key( $by_id[ $up ]['nickname'] ?? '' ), $hidden, true );
+				}
+				if ( $skip ) {
+					continue;
+				}
+				$city    = implode( ', ', array_filter( array( (string) ( $row['city'] ?? '' ), (string) ( $row['state'] ?? '' ) ) ) );
+				$address = implode( ', ', array_filter( array( trim( (string) ( $row['address'] ?? '' ) ), $city ) ) );
+				$nick    = trim( (string) ( $row['nickname'] ?? '' ) );
+				$out[ $account ][ $id ] = array( 'label' => sanitize_text_field( '' !== $nick ? $nick : $address ), 'address' => sanitize_text_field( $address ) );
+			}
 		}
 		return $out;
 	}
@@ -3330,15 +3377,33 @@ class AJCore_RA_Rentec {
 						</div>
 					<?php endforeach; ?>
 				</div>
-				<p>
-					<label for="rentec_vendor_mail_profile"><strong><?php esc_html_e( 'Send vendor emails through', 'ajcore-ra' ); ?></strong></label>
-					<select name="rentec_vendor_mail_profile" id="rentec_vendor_mail_profile" <?php disabled( $read_only ); ?>>
-						<?php foreach ( self::vendor_mail_profiles() as $profile_key => $profile_label ) : ?>
-							<option value="<?php echo esc_attr( $profile_key ); ?>" <?php selected( $settings['rentec_vendor_mail_profile'] ?? 'smtp2', $profile_key ); ?>><?php echo esc_html( $profile_label ); ?></option>
-						<?php endforeach; ?>
-					</select>
-					<span class="description"><?php echo esc_html( sprintf( /* translators: %s: invoice mailbox */ __( 'From %s', 'ajcore-ra' ), AJCore_RA_WO_Vendor::mailbox() ) ); ?></span>
-				</p>
+				<?php
+				$vendor_site = AJCore_RA_WO_Vendor::normalize_site( $settings['rentec_vendor_link_site'] ?? '' );
+				$site_hint   = '' === $vendor_site || wp_parse_url( $vendor_site, PHP_URL_HOST ) === wp_parse_url( home_url(), PHP_URL_HOST )
+					? __( 'Links use this site.', 'ajcore-ra' )
+					: ( get_transient( 'ajcore_ra_wo_link_site' ) === $vendor_site ? __( 'Working.', 'ajcore-ra' ) : __( 'Not confirmed: links use this site until it has the latest AJCore. Save to recheck.', 'ajcore-ra' ) );
+				?>
+				<h3 style="margin-bottom:6px"><?php esc_html_e( 'Vendor emails', 'ajcore-ra' ); ?></h3>
+				<div style="display:flex;flex-wrap:wrap;gap:10px 18px;align-items:flex-start">
+					<p style="margin:0">
+						<label for="rentec_vendor_sender_name"><strong><?php esc_html_e( 'Sender name', 'ajcore-ra' ); ?></strong></label><br>
+						<input name="rentec_vendor_sender_name" id="rentec_vendor_sender_name" type="text" class="regular-text" value="<?php echo esc_attr( $settings['rentec_vendor_sender_name'] ?? '' ); ?>" <?php disabled( $read_only ); ?>>
+						<span class="description" style="display:block"><?php echo esc_html( AJCore_RA_WO_Vendor::mailbox() ); ?></span>
+					</p>
+					<p style="margin:0">
+						<label for="rentec_vendor_link_site"><strong><?php esc_html_e( 'Vendor link site', 'ajcore-ra' ); ?></strong></label><br>
+						<input name="rentec_vendor_link_site" id="rentec_vendor_link_site" type="text" class="regular-text" value="<?php echo esc_attr( $settings['rentec_vendor_link_site'] ?? '' ); ?>" placeholder="<?php echo esc_attr( home_url( '/' ) ); ?>" <?php disabled( $read_only ); ?>>
+						<span class="description" style="display:block"><?php echo esc_html( $site_hint ); ?></span>
+					</p>
+					<p style="margin:0">
+						<label for="rentec_vendor_mail_profile"><strong><?php esc_html_e( 'Send through', 'ajcore-ra' ); ?></strong></label><br>
+						<select name="rentec_vendor_mail_profile" id="rentec_vendor_mail_profile" <?php disabled( $read_only ); ?>>
+							<?php foreach ( self::vendor_mail_profiles() as $profile_key => $profile_label ) : ?>
+								<option value="<?php echo esc_attr( $profile_key ); ?>" <?php selected( $settings['rentec_vendor_mail_profile'] ?? 'smtp2', $profile_key ); ?>><?php echo esc_html( $profile_label ); ?></option>
+							<?php endforeach; ?>
+						</select>
+					</p>
+				</div>
 				<p class="description"><?php esc_html_e( 'Create API V3 keys under Settings → Utilities → API Keys in each Rentec account. Start with read-only permissions.', 'ajcore-ra' ); ?></p>
 				<?php $save_log = get_option( self::LOG_OPTION, array() ); ?>
 				<?php if ( is_array( $save_log ) && $save_log ) : ?>

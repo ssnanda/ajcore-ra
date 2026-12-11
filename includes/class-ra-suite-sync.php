@@ -23,6 +23,9 @@ class AJCore_RA_Suite_Sync {
 
 	const KIND   = 'suite_client';
 
+	/** Transient: number of residential leases ending in 90 days or past (the menu number is asked for on every page). */
+	const RESIDENTIAL_DUE = 'ajcore_ra_residential_due';
+
 	public static function init() {
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
 		add_filter( 'ajcore_ops_counts', array( __CLASS__, 'filter_counts' ) );
@@ -467,6 +470,9 @@ class AJCore_RA_Suite_Sync {
 	 * local copy (no extra Rentec calls). New tenants and contact changes still wait for Refresh Suite Clients.
 	 */
 	public static function on_rentec_synced( $resource ) {
+		if ( in_array( $resource, array( 'leases', 'tenants', 'properties' ), true ) ) {
+			delete_transient( self::RESIDENTIAL_DUE );
+		}
 		if ( 'leases' === $resource ) {
 			self::refresh_leases();
 		}
@@ -551,19 +557,120 @@ class AJCore_RA_Suite_Sync {
 		return self::leases();
 	}
 
-	public static function rest_leases() {
-		return rest_ensure_response( array( 'leases' => self::leases() ) );
+	/**
+	 * Current residential leases, read straight from the synced Rentec lists (nothing is stored as a customer or
+	 * service): one per tenant and unit, not moved out. Same shape as leases(), plus kind/address/account/renter_id.
+	 */
+	private static function residential_leases() {
+		$units = AJCore_RA_Rentec::residential_units();
+		if ( is_wp_error( $units ) ) {
+			return $units;
+		}
+		$tenants = AJCore_RA_Rentec::rows_for_sync( 'tenants' );
+		if ( is_wp_error( $tenants ) ) {
+			return $tenants;
+		}
+		$leases = AJCore_RA_Rentec::rows_for_sync( 'leases' );
+		if ( is_wp_error( $leases ) ) {
+			return $leases;
+		}
+		$date = static function ( $v ) {
+			$d = substr( (string) $v, 0, 10 );
+			return '0000-00-00' !== $d && strtotime( $d ) ? $d : '';
+		};
+		$today = strtotime( gmdate( 'Y-m-d' ) );
+		$best  = array();
+		foreach ( $leases as $account => $data ) {
+			$people = array();
+			foreach ( (array) ( $tenants[ $account ]['rows'] ?? array() ) as $t ) {
+				if ( is_array( $t ) && ! empty( $t['renter_id'] ) && empty( $t['archived'] ) && empty( $t['subtenant'] ) ) {
+					$people[ absint( $t['renter_id'] ) ] = $t;
+				}
+			}
+			foreach ( $data['rows'] as $l ) {
+				$pid    = is_array( $l ) ? absint( $l['property_id'] ?? 0 ) : 0;
+				$renter = is_array( $l ) ? absint( $l['renter_id'] ?? 0 ) : 0;
+				if ( ! isset( $units[ $account ][ $pid ], $people[ $renter ] ) || self::moved_out( $l['move_out'] ?? '' ) ) {
+					continue;
+				}
+				$t     = $people[ $renter ];
+				$entry = null;
+				foreach ( (array) ( $t['properties'] ?? array() ) as $pr ) {
+					if ( is_array( $pr ) && absint( $pr['property_id'] ?? 0 ) === $pid && ( ! $entry || self::moved_out( $entry['move_out'] ?? '' ) ) ) {
+						$entry = $pr;
+					}
+				}
+				if ( $entry && self::moved_out( $entry['move_out'] ?? '' ) ) {
+					continue;
+				}
+				$begin = $date( $l['lease_begin'] ?? '' );
+				$key   = $account . ':' . $renter . ':' . $pid;
+				if ( isset( $best[ $key ] ) && strcmp( $begin, $best[ $key ]['lease_start'] ) <= 0 ) {
+					continue; // an older lease the tenant has since renewed
+				}
+				$end    = $date( $l['lease_end'] ?? '' );
+				$person = trim( ( $t['f_name'] ?? '' ) . ' ' . ( $t['l_name'] ?? '' ) );
+				$rent   = round( (float) ( $l['recurring_rent'] ?? 0 ) + (float) ( $l['recurring_other'] ?? 0 ), 2 );
+				$dep    = round( (float) ( $l['deposit_balance'] ?? 0 ), 2 );
+
+				$best[ $key ] = array(
+					'kind'          => 'residential',
+					'service_id'    => '',
+					'customer_id'   => '',
+					'customer_name' => sanitize_text_field( '' !== $person ? $person : (string) ( $t['company'] ?? '' ) ),
+					'account'       => (string) $account,
+					'renter_id'     => $renter,
+					'suite'         => $units[ $account ][ $pid ]['label'],
+					'address'       => $units[ $account ][ $pid ]['address'],
+					'move_in'       => $date( $l['move_in'] ?? '' ),
+					'lease_start'   => $begin,
+					'lease_end'     => $end,
+					'days_left'     => $end ? (int) floor( ( strtotime( $end ) - $today ) / DAY_IN_SECONDS ) : null,
+					'rent'          => $rent > 0 ? $rent : null,
+					'deposit'       => $dep > 0 ? $dep : null,
+					'status'        => self::lease_status( $l, $entry, $t ),
+				);
+			}
+		}
+		$out = array_values( $best );
+		set_transient( self::RESIDENTIAL_DUE, self::count_due( $out ), 10 * MINUTE_IN_SECONDS );
+		return $out;
 	}
 
-	/** AJOps menu number: leases ending within 90 days (or already past their end). */
-	public static function filter_counts( $counts ) {
+	private static function count_due( array $leases ) {
 		$n = 0;
-		foreach ( self::leases() as $l ) {
+		foreach ( $leases as $l ) {
 			if ( null !== $l['days_left'] && $l['days_left'] <= 90 ) {
 				$n++;
 			}
 		}
-		$counts['leases'] = array( 'value' => $n, 'label' => 'Ending in 90 days', 'alert' => true );
+		return $n;
+	}
+
+	/** Suite leases; with residential=1 also the residential ones, soonest end first (no end date last). */
+	public static function rest_leases( WP_REST_Request $request ) {
+		$leases = self::leases();
+		if ( ! rest_sanitize_boolean( $request->get_param( 'residential' ) ) ) {
+			return rest_ensure_response( array( 'leases' => $leases ) );
+		}
+		$residential = self::residential_leases();
+		$error       = is_wp_error( $residential ) ? $residential->get_error_message() : '';
+		$leases      = array_merge( $leases, is_wp_error( $residential ) ? array() : $residential );
+		usort( $leases, static function ( $a, $b ) {
+			return ( $a['days_left'] ?? PHP_INT_MAX ) <=> ( $b['days_left'] ?? PHP_INT_MAX );
+		} );
+		return rest_ensure_response( array( 'leases' => $leases, 'residential_error' => $error ) );
+	}
+
+	/** AJOps menu number: suite and residential leases ending within 90 days (or already past their end). */
+	public static function filter_counts( $counts ) {
+		$residential = get_transient( self::RESIDENTIAL_DUE );
+		if ( false === $residential ) {
+			$rows        = self::residential_leases();
+			$residential = is_wp_error( $rows ) ? 0 : self::count_due( $rows );
+		}
+		$n = self::count_due( self::leases() ) + (int) $residential;
+		$counts['leases'] = array( 'value' => $n, 'label' => 'Ending in 90 days or past', 'alert' => true );
 		return $counts;
 	}
 }
