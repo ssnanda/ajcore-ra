@@ -89,7 +89,7 @@ class AJCore_RA_Rentec {
 	// ── settings ────────────────────────────────────────────────────────────────
 
 	private static function keys() {
-		return array( 'rentec_enabled', 'rentec_api_key', 'rentec_account_label_1', 'rentec_api_key_2', 'rentec_account_label_2' );
+		return array( 'rentec_enabled', 'rentec_api_key', 'rentec_account_label_1', 'rentec_api_key_2', 'rentec_account_label_2', 'rentec_account_number_1', 'rentec_account_number_2' );
 	}
 
 	private static function defaults() {
@@ -99,6 +99,8 @@ class AJCore_RA_Rentec {
 			'rentec_account_label_1' => 'Rentec Account 1',
 			'rentec_api_key_2'       => '',
 			'rentec_account_label_2' => 'Rentec Account 2',
+			'rentec_account_number_1' => '', // the # in Rentec's account menu, for links (rentec_web_base)
+			'rentec_account_number_2' => '',
 		);
 	}
 
@@ -317,6 +319,11 @@ class AJCore_RA_Rentec {
 		$settings['rentec_enabled']         = isset( $_POST['rentec_enabled'] ) ? '1' : '0';
 		$settings['rentec_account_label_1'] = isset( $_POST['rentec_account_label_1'] ) ? sanitize_text_field( wp_unslash( $_POST['rentec_account_label_1'] ) ) : 'Rentec Account 1';
 		$settings['rentec_account_label_2'] = isset( $_POST['rentec_account_label_2'] ) ? sanitize_text_field( wp_unslash( $_POST['rentec_account_label_2'] ) ) : 'Rentec Account 2';
+		foreach ( array( 'rentec_account_number_1', 'rentec_account_number_2' ) as $field ) {
+			if ( isset( $_POST[ $field ] ) ) {
+				$settings[ $field ] = preg_replace( '/\D+/', '', sanitize_text_field( wp_unslash( $_POST[ $field ] ) ) );
+			}
+		}
 		$log_extra = array( 'enabled' => $settings['rentec_enabled'] );
 		foreach ( self::secret_keys() as $field ) {
 			$new = isset( $_POST[ $field ] ) ? trim( sanitize_text_field( wp_unslash( $_POST[ $field ] ) ) ) : '';
@@ -507,6 +514,22 @@ class AJCore_RA_Rentec {
 		);
 		register_rest_route(
 			$ns,
+			'/ops/rentec/work-orders/(?P<id>\d+)/email-vendor',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => array( $this, 'email_ops_rentec_work_order_vendor' ),
+				'permission_callback' => $ops,
+				'args'                => array(
+					'id'      => array( 'required' => true, 'sanitize_callback' => 'absint' ),
+					'account' => array( 'required' => false, 'sanitize_callback' => 'sanitize_text_field' ),
+					'to'      => array( 'required' => true, 'sanitize_callback' => 'sanitize_text_field' ),
+					'subject' => array( 'required' => true, 'sanitize_callback' => 'sanitize_text_field' ),
+					'body'    => array( 'required' => true, 'sanitize_callback' => 'sanitize_textarea_field' ),
+				),
+			)
+		);
+		register_rest_route(
+			$ns,
 			'/ops/rentec/work-orders/(?P<id>\d+)/attachments',
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,
@@ -533,6 +556,7 @@ class AJCore_RA_Rentec {
 		$catalog[] = $e( 'POST', '/ops/rentec/leads', 'Creates a Rentec lead (the API has no update/delete for leads).' );
 		$catalog[] = $e( 'POST', '/ops/rentec/vendors', 'Creates a Rentec vendor.' );
 		$catalog[] = $e( 'POST', '/ops/rentec/work-orders/{id}/notes', 'Adds a note to a Rentec work order.' );
+		$catalog[] = $e( 'POST', '/ops/rentec/work-orders/{id}/email-vendor', 'Emails the vendor about a Rentec work order from the invoice mailbox.' );
 		$catalog[] = $e( 'POST', '/ops/rentec/work-orders/{id}/attachments', 'Uploads an attachment to a Rentec work order.' );
 		return $catalog;
 	}
@@ -543,12 +567,33 @@ class AJCore_RA_Rentec {
 			'1' => array(
 				'label' => sanitize_text_field( (string) ( $settings['rentec_account_label_1'] ?? 'Rentec Account 1' ) ),
 				'key'   => (string) ( $settings['rentec_api_key'] ?? '' ),
+				'web'   => self::rentec_web_base( $settings['rentec_account_number_1'] ?? '' ),
 			),
 			'2' => array(
 				'label' => sanitize_text_field( (string) ( $settings['rentec_account_label_2'] ?? 'Rentec Account 2' ) ),
 				'key'   => (string) ( $settings['rentec_api_key_2'] ?? '' ),
+				'web'   => self::rentec_web_base( $settings['rentec_account_number_2'] ?? '' ),
 			),
 		);
+	}
+
+	/**
+	 * Start of Rentec's own page URLs. One Rentec login can hold several accounts: /u/<account number>/ opens the page in
+	 * the right one; without the number Rentec uses whichever account is active in the browser.
+	 */
+	private static function rentec_web_base( $number ) {
+		$number = preg_replace( '/\D+/', '', (string) $number );
+		return 'https://secure.rentecdirect.com/' . ( '' !== $number ? 'u/' . $number . '/' : '' ) . 'owners/';
+	}
+
+	/** rentec_web_base of the account an API key belongs to. */
+	private function rentec_web_base_for_key( $api_key ) {
+		foreach ( $this->get_rentec_accounts_for_ops() as $account ) {
+			if ( '' !== $account['key'] && $account['key'] === $api_key ) {
+				return $account['web'];
+			}
+		}
+		return self::rentec_web_base( '' );
 	}
 
 	/**
@@ -1461,6 +1506,7 @@ class AJCore_RA_Rentec {
 		$txn_id   = absint( $record['transaction_id'] ?? preg_replace( '/\D+/', '', (string) ( $record['id'] ?? '' ) ) );
 		$pay_link = preg_match( '#https?://\S+#i', (string) ( $payload['memo'] ?? '' ), $pm ) ? $pm[0] : '';
 		$user     = wp_get_current_user();
+		$web      = $this->rentec_web_base_for_key( $api_key );
 		$lines    = array(
 			sprintf( 'INVOICE POSTED%s — expense created in Rentec and attached to the property.', $unpaid ? ' (UNPAID)' : '' ),
 			'Amount: $' . number_format( abs( (float) ( $payload['amount'] ?? 0 ) ), 2 ),
@@ -1469,10 +1515,10 @@ class AJCore_RA_Rentec {
 			'' !== $bank ? 'Bank: ' . $bank . ( $unpaid ? ' (holding bank until paid)' : '' ) : '',
 			'Date: ' . substr( (string) ( $payload['transaction_time'] ?? gmdate( 'Y-m-d' ) ), 0, 10 ) . ' · Payment type: ' . ( $types[ $payload['pmt_type'] ?? '' ] ?? (string) ( $payload['pmt_type'] ?? '' ) ) . ( ! empty( $payload['check_num'] ) ? ' · Check #' . $payload['check_num'] : '' ),
 			// "Rentec transaction #<id>" also links the invoice to this work order (wo_expense_from_notes): keep the wording.
-			$txn_id ? 'Rentec transaction #' . $txn_id . ': https://secure.rentecdirect.com/owners/edit_transaction.php?transaction_id=' . $txn_id . ( $property_id ? '&ref_property_id=' . $property_id : '' ) : 'Rentec transaction: ID not returned by Rentec',
+			$txn_id ? 'Rentec transaction #' . $txn_id . ': ' . $web . 'edit_transaction.php?transaction_id=' . $txn_id . ( $property_id ? '&ref_property_id=' . $property_id : '' ) : 'Rentec transaction: ID not returned by Rentec',
 			'' !== $pay_link ? 'Pay link: ' . $pay_link : '',
 			'Memo: ' . (string) ( $payload['memo'] ?? '' ),
-			$property_id ? 'Property: ' . ( '' !== $property ? $property . ' — ' : '' ) . 'https://secure.rentecdirect.com/owners/property_account.php?property_id=' . $property_id . ' (the transaction is on this property ledger)' : '',
+			$property_id ? 'Property: ' . ( '' !== $property ? $property . ' — ' : '' ) . $web . 'property_account.php?property_id=' . $property_id . ' (the transaction is on this property ledger)' : '',
 			'Posted from AJOps' . ( $user && $user->exists() ? ' by ' . $user->display_name : '' ) . ' on ' . current_time( 'Y-m-d g:i a' ) . '.',
 		);
 		$note = implode( "\n", array_filter( $lines, 'strlen' ) );
@@ -1953,7 +1999,10 @@ class AJCore_RA_Rentec {
 					$wo_files[ $wid ] = ( $wo_files[ $wid ] ?? 0 ) + 1;
 				}
 			}
+			$vendor_states = AJCore_RA_WO_Vendor::states( (string) $account ); // vendor link: awaiting / accepted / rejected / fixed
 			foreach ( $rows as &$row ) {
+				$row['_rentec_web']   = $accounts[ $account ]['web'];
+				$row['_vendor_state'] = $vendor_states[ absint( $row['workorder_id'] ?? 0 ) ] ?? null;
 				// Invoice state: Not posted / Unpaid (posted to the Unpaid Invoices bank) / Paid (moved to a real bank).
 				$expense            = $wo_expenses[ (string) ( $row['wo_number'] ?? '' ) ] ?? null;
 				$row['_pay']        = $expense ? $expense['status'] : 'Not posted';
@@ -2068,6 +2117,7 @@ class AJCore_RA_Rentec {
 				'id'         => $index,
 				'label'      => $configured_account['label'],
 				'configured' => ! empty( $configured_account['key'] ),
+				'web'        => $configured_account['web'],
 			);
 		}
 
@@ -2589,6 +2639,24 @@ class AJCore_RA_Rentec {
 		return $results;
 	}
 
+	/** One property, tenant or vendor: from the synced list when it is there, else asked from Rentec. Empty array when not found. */
+	private function rentec_record_for_ops( $resource, $id, $api_key ) {
+		$id_field = array( 'properties' => 'property_id', 'tenants' => 'renter_id', 'vendors' => 'vendor_id' )[ $resource ];
+		$url      = 'https://secure.rentecdirect.com/api/v3/' . $resource;
+		$list     = $this->cached_rentec_for_ops( 'properties' === $resource ? add_query_arg( 'include_subunits', 'true', $url ) : $url, $api_key );
+		$rows     = is_wp_error( $list ) ? array() : (array) ( $list['data'] ?? array() );
+		foreach ( 'properties' === $resource ? $this->flatten_rentec_properties_for_ops( $rows ) : $rows as $row ) {
+			if ( is_array( $row ) && absint( $row[ $id_field ] ?? 0 ) === absint( $id ) ) {
+				return $row;
+			}
+		}
+		$body = $this->request_rentec_for_ops( $url . '/' . absint( $id ), $api_key );
+		if ( is_wp_error( $body ) ) {
+			return array();
+		}
+		return isset( $body['data'] ) && is_array( $body['data'] ) ? $body['data'] : $body;
+	}
+
 	public function get_ops_rentec_work_order( WP_REST_Request $request ) {
 		$selected = $this->get_rentec_account_for_ops_request( $request );
 		if ( is_wp_error( $selected ) ) {
@@ -2618,14 +2686,10 @@ class AJCore_RA_Rentec {
 			if ( ! $lookup['id'] ) {
 				continue;
 			}
-			$lookup_body = $this->request_rentec_for_ops(
-				'https://secure.rentecdirect.com/api/v3/' . $lookup['resource'] . '/' . $lookup['id'],
-				$selected['account']['key']
-			);
-			if ( is_wp_error( $lookup_body ) ) {
+			$lookup_value = $this->rentec_record_for_ops( $lookup['resource'], $lookup['id'], $selected['account']['key'] );
+			if ( ! $lookup_value ) {
 				continue;
 			}
-			$lookup_value = isset( $lookup_body['data'] ) && is_array( $lookup_body['data'] ) ? $lookup_body['data'] : $lookup_body;
 			if ( 'property' === $lookup_name ) {
 				$property = $lookup_value;
 			} elseif ( 'renter' === $lookup_name ) {
@@ -2637,12 +2701,8 @@ class AJCore_RA_Rentec {
 			}
 		}
 		if ( $property && empty( $property['address'] ) && ! empty( $property['sub_of'] ) ) {
-			$parent_body = $this->request_rentec_for_ops(
-				'https://secure.rentecdirect.com/api/v3/properties/' . absint( $property['sub_of'] ),
-				$selected['account']['key']
-			);
-			if ( ! is_wp_error( $parent_body ) ) {
-				$parent = isset( $parent_body['data'] ) && is_array( $parent_body['data'] ) ? $parent_body['data'] : $parent_body;
+			$parent = $this->rentec_record_for_ops( 'properties', absint( $property['sub_of'] ), $selected['account']['key'] );
+			if ( $parent ) {
 				foreach ( array( 'address', 'city', 'state', 'zip' ) as $address_field ) {
 					if ( empty( $property[ $address_field ] ) && ! empty( $parent[ $address_field ] ) ) $property[ $address_field ] = $parent[ $address_field ];
 				}
@@ -2653,29 +2713,14 @@ class AJCore_RA_Rentec {
 
 		$files       = array();
 		$files_error = '';
-		$files_body  = $this->request_rentec_for_ops(
-			add_query_arg( 'workorder_id', $id, 'https://secure.rentecdirect.com/api/v3/files' ),
-			$selected['account']['key']
-		);
+		// From the synced files list (re-read right after an upload), as the Work Orders list counts them.
+		$files_body  = $this->cached_rentec_for_ops( $this->rentec_list_url( 'files' ), $selected['account']['key'] );
 		if ( is_wp_error( $files_body ) ) {
 			$files_error = $files_body->get_error_message();
 		} else {
-			$file_rows = isset( $files_body['data'] ) && is_array( $files_body['data'] )
-				? $files_body['data']
-				: ( isset( $files_body['files'] ) && is_array( $files_body['files'] ) ? $files_body['files'] : array() );
-			$files     = array_values(
-				array_filter(
-					$file_rows,
-					static function ( $file ) use ( $id ) {
-						if ( ! is_array( $file ) ) {
-							return false;
-						}
-						// The request itself is scoped by workorder_id. Retain rows from API
-						// versions that omit the association field in their list response.
-						return ! array_key_exists( 'workorder_id', $file ) || $id === absint( $file['workorder_id'] );
-					}
-				)
-			);
+			$files = array_values( array_filter( (array) ( $files_body['data'] ?? $files_body['files'] ?? array() ), static function ( $file ) use ( $id ) {
+				return is_array( $file ) && $id === absint( $file['workorder_id'] ?? 0 );
+			} ) );
 		}
 
 		return rest_ensure_response(
@@ -2688,6 +2733,7 @@ class AJCore_RA_Rentec {
 				'vendor'         => $vendor,
 				'files'          => $files,
 				'files_error'    => $files_error,
+				'vendor_thread'  => AJCore_RA_WO_Vendor::thread( $selected['id'], $id ),
 			)
 		);
 	}
@@ -2706,10 +2752,8 @@ class AJCore_RA_Rentec {
 		foreach ( array( 'properties', 'tenants', 'vendors' ) as $resource ) {
 			$url = 'https://secure.rentecdirect.com/api/v3/' . $resource;
 			if ( 'properties' === $resource ) $url = add_query_arg( 'include_subunits', 'true', $url );
-			$body = $this->request_rentec_for_ops(
-				$url,
-				$selected['account']['key']
-			);
+			// The synced copy, like every other screen: opening the form must not use up Rentec's rate limit.
+			$body = $this->cached_rentec_for_ops( $url, $selected['account']['key'] );
 			if ( is_wp_error( $body ) ) {
 				return $body;
 			}
@@ -2946,6 +2990,72 @@ class AJCore_RA_Rentec {
 		return rest_ensure_response( array( 'success' => true, 'data' => $body['data'] ?? $body ) );
 	}
 
+	/**
+	 * Emails a vendor about a work order. AJOps composes the text (job, tenant contact, Bill To); {link} in it becomes the
+	 * vendor's private page (AJCore_RA_WO_Vendor: accept / reject, comments, fixed, invoice). Sent plain text From/Reply-To
+	 * the invoice mailbox; the full message is kept on the timeline, as a private Rentec note and in AJCore's Email Log.
+	 */
+	public function email_ops_rentec_work_order_vendor( WP_REST_Request $request ) {
+		$selected = $this->get_rentec_account_for_ops_request( $request );
+		if ( is_wp_error( $selected ) ) {
+			return $selected;
+		}
+		$id      = absint( $request->get_param( 'id' ) );
+		$to      = array_values( array_unique( array_filter( array_map( 'sanitize_email', preg_split( '/[,;\s]+/', (string) $request->get_param( 'to' ) ) ), 'is_email' ) ) );
+		$subject = trim( sanitize_text_field( (string) $request->get_param( 'subject' ) ) );
+		$body    = trim( sanitize_textarea_field( (string) $request->get_param( 'body' ) ) );
+		if ( ! $to ) {
+			return new WP_Error( 'ajcore_rentec_email_to', __( 'Enter the vendor email address.', 'ajcore-ra' ), array( 'status' => 400 ) );
+		}
+		if ( '' === $subject || '' === $body ) {
+			return new WP_Error( 'ajcore_rentec_email_empty', __( 'Subject and message are required.', 'ajcore-ra' ), array( 'status' => 400 ) );
+		}
+		$link = AJCore_RA_WO_Vendor::prepare_link( $selected['id'], $id, sanitize_text_field( (string) $request->get_param( 'wo_number' ) ), sanitize_text_field( (string) $request->get_param( 'vendor_name' ) ), $to );
+		if ( is_wp_error( $link ) ) {
+			return $link;
+		}
+		$body = AJCore_RA_WO_Vendor::insert_link( $body, $link );
+		if ( ! AJCore_RA_WO_Vendor::send_mail( $to, $subject, $body ) ) {
+			return new WP_Error( 'ajcore_rentec_email_failed', __( 'The email could not be sent. Check the SMTP settings.', 'ajcore-ra' ), array( 'status' => 500 ) );
+		}
+		AJCore_RA_WO_Vendor::mark_sent( $link, $subject, $body );
+
+		$user  = wp_get_current_user();
+		$note  = sprintf(
+			"EMAILED VENDOR — %s\nSubject: %s\nFrom/Reply-To: %s\nSent from AJOps%s on %s.\n\n%s",
+			implode( ', ', $to ),
+			$subject,
+			AJCore_RA_WO_Vendor::mailbox(),
+			$user && $user->exists() ? ' by ' . $user->display_name : '',
+			current_time( 'Y-m-d g:i a' ),
+			$body
+		);
+		$noted = self::add_private_work_order_note( $selected['id'], $id, $note );
+		return rest_ensure_response( array(
+			'success'       => true,
+			'sent'          => $to,
+			'from'          => AJCore_RA_WO_Vendor::mailbox(),
+			'note'          => is_wp_error( $noted ) ? $noted->get_error_message() : 'added',
+			'vendor_thread' => AJCore_RA_WO_Vendor::thread( $selected['id'], $id ),
+		) );
+	}
+
+	/** Staff-only note on a Rentec work order. */
+	public static function add_private_work_order_note( $account, $workorder_id, $note ) {
+		$self = self::instance();
+		$key  = (string) ( $self->get_rentec_accounts_for_ops()[ (string) $account ]['key'] ?? '' );
+		if ( '' === $key ) {
+			return new WP_Error( 'ajcore_rentec_not_configured', __( 'The selected Rentec account does not have an API key.', 'ajcore-ra' ), array( 'status' => 409 ) );
+		}
+		return $self->request_rentec_for_ops( 'https://secure.rentecdirect.com/api/v3/work_orders/' . absint( $workorder_id ) . '/notes', $key, 'POST', array( 'note' => $note, 'private' => true ) );
+	}
+
+	/** The Rentec account id a request resolves to ('1' / '2'), or a WP_Error. */
+	public static function account_id_for( WP_REST_Request $request ) {
+		$selected = self::instance()->get_rentec_account_for_ops_request( $request );
+		return is_wp_error( $selected ) ? $selected : (string) $selected['id'];
+	}
+
 	// ── Connection test (AJAX) ─────────────────────────────────────────────────
 
 	/**
@@ -3161,6 +3271,7 @@ class AJCore_RA_Rentec {
 					);
 					foreach ( $rentec_accounts as $account_index => $account ) :
 						$label_field = 'rentec_account_label_' . $account_index;
+						$number_field = 'rentec_account_number_' . $account_index;
 						$key_id      = 'rentec_api_key_' . $account_index;
 						?>
 						<div class="ajforms-settings-card" style="margin:0;">
@@ -3168,6 +3279,11 @@ class AJCore_RA_Rentec {
 							<p>
 								<label for="<?php echo esc_attr( $label_field ); ?>"><strong><?php esc_html_e( 'Account Name', 'ajcore-ra' ); ?></strong></label><br>
 								<input name="<?php echo esc_attr( $label_field ); ?>" id="<?php echo esc_attr( $label_field ); ?>" type="text" class="regular-text" value="<?php echo esc_attr( $account['label'] ); ?>" <?php disabled( $read_only ); ?>>
+							</p>
+							<p>
+								<label for="<?php echo esc_attr( $number_field ); ?>"><strong><?php esc_html_e( 'Rentec Account #', 'ajcore-ra' ); ?></strong></label><br>
+								<input name="<?php echo esc_attr( $number_field ); ?>" id="<?php echo esc_attr( $number_field ); ?>" type="text" inputmode="numeric" class="regular-text" value="<?php echo esc_attr( $settings[ $number_field ] ?? '' ); ?>" <?php disabled( $read_only ); ?>>
+								<span class="description" style="display:block;"><?php esc_html_e( 'The # next to the account name in Rentec’s account menu.', 'ajcore-ra' ); ?></span>
 							</p>
 							<p>
 								<label for="<?php echo esc_attr( $key_id ); ?>"><strong><?php esc_html_e( 'API v3 Key', 'ajcore-ra' ); ?></strong></label><br>
