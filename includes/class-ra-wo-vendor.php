@@ -235,9 +235,9 @@ class AJCore_RA_WO_Vendor {
 			$admin = AJForms_Admin::$instance ? AJForms_Admin::$instance : new AJForms_Admin();
 			$kit   = method_exists( $admin, 'get_email_toolkit' ) ? $admin->get_email_toolkit() : null;
 		}
-		// The profile marked Default on AJ Core Mail (the toolkit's own default is the metered customer one, which sends
-		// as this site's donotreply@, not the invoice mailbox). The toolkit forces From through PHPMailer.
-		$profile = function_exists( 'ajcore_default_mail_profile' ) ? ajcore_default_mail_profile( get_option( 'ajforms_settings', array() ) ) : '';
+		// Client Portal → Rentec → "Send vendor emails through". The toolkit forces From to the invoice mailbox, so the
+		// profile's own From (donotreply@…) is not used; its provider only has to allow the mailbox's domain.
+		$profile = AJCore_RA_Rentec::vendor_mail_profile();
 		$reason  = '';
 		$capture = static function ( $error ) use ( &$reason ) {
 			$reason = function_exists( 'ajcore_mail_error_detail' ) ? ajcore_mail_error_detail( $error ) : ( is_wp_error( $error ) ? $error->get_error_message() : '' );

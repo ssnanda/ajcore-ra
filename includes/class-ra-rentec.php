@@ -89,7 +89,7 @@ class AJCore_RA_Rentec {
 	// ── settings ────────────────────────────────────────────────────────────────
 
 	private static function keys() {
-		return array( 'rentec_enabled', 'rentec_api_key', 'rentec_account_label_1', 'rentec_api_key_2', 'rentec_account_label_2', 'rentec_account_number_1', 'rentec_account_number_2' );
+		return array( 'rentec_enabled', 'rentec_api_key', 'rentec_account_label_1', 'rentec_api_key_2', 'rentec_account_label_2', 'rentec_account_number_1', 'rentec_account_number_2', 'rentec_vendor_mail_profile' );
 	}
 
 	private static function defaults() {
@@ -101,7 +101,29 @@ class AJCore_RA_Rentec {
 			'rentec_account_label_2' => 'Rentec Account 2',
 			'rentec_account_number_1' => '', // the # in Rentec's account menu, for links (rentec_web_base)
 			'rentec_account_number_2' => '',
+			'rentec_vendor_mail_profile' => 'smtp2', // AJ Core Mail profile for vendor emails; 'default' = its Default radio
 		);
+	}
+
+	/** Choices for rentec_vendor_mail_profile, named as AJ Core Mail names them. */
+	private static function vendor_mail_profiles() {
+		$choices = array( 'default' => __( 'AJ Core Mail default', 'ajcore-ra' ) );
+		if ( function_exists( 'ajcore_mail_profile_keys' ) && function_exists( 'ajcore_mail_profile_label' ) ) {
+			$mail = get_option( 'ajforms_settings', array() );
+			foreach ( ajcore_mail_profile_keys() as $key ) {
+				$choices[ $key ] = ajcore_mail_profile_label( $key, is_array( $mail ) ? $mail : array() );
+			}
+		}
+		return $choices;
+	}
+
+	/** The AJ Core Mail profile vendor emails go through. */
+	public static function vendor_mail_profile() {
+		$profile = (string) ( self::instance()->get_settings()['rentec_vendor_mail_profile'] ?? 'smtp2' );
+		if ( 'default' !== $profile ) {
+			return $profile;
+		}
+		return function_exists( 'ajcore_default_mail_profile' ) ? ajcore_default_mail_profile( get_option( 'ajforms_settings', array() ) ) : '';
 	}
 
 	private static function secret_keys() {
@@ -323,6 +345,10 @@ class AJCore_RA_Rentec {
 			if ( isset( $_POST[ $field ] ) ) {
 				$settings[ $field ] = preg_replace( '/\D+/', '', sanitize_text_field( wp_unslash( $_POST[ $field ] ) ) );
 			}
+		}
+		$profile = isset( $_POST['rentec_vendor_mail_profile'] ) ? sanitize_key( wp_unslash( $_POST['rentec_vendor_mail_profile'] ) ) : '';
+		if ( isset( self::vendor_mail_profiles()[ $profile ] ) ) {
+			$settings['rentec_vendor_mail_profile'] = $profile;
 		}
 		$log_extra = array( 'enabled' => $settings['rentec_enabled'] );
 		foreach ( self::secret_keys() as $field ) {
@@ -3301,6 +3327,15 @@ class AJCore_RA_Rentec {
 						</div>
 					<?php endforeach; ?>
 				</div>
+				<p>
+					<label for="rentec_vendor_mail_profile"><strong><?php esc_html_e( 'Send vendor emails through', 'ajcore-ra' ); ?></strong></label>
+					<select name="rentec_vendor_mail_profile" id="rentec_vendor_mail_profile" <?php disabled( $read_only ); ?>>
+						<?php foreach ( self::vendor_mail_profiles() as $profile_key => $profile_label ) : ?>
+							<option value="<?php echo esc_attr( $profile_key ); ?>" <?php selected( $settings['rentec_vendor_mail_profile'] ?? 'smtp2', $profile_key ); ?>><?php echo esc_html( $profile_label ); ?></option>
+						<?php endforeach; ?>
+					</select>
+					<span class="description"><?php echo esc_html( sprintf( /* translators: %s: invoice mailbox */ __( 'From %s', 'ajcore-ra' ), AJCore_RA_WO_Vendor::mailbox() ) ); ?></span>
+				</p>
 				<p class="description"><?php esc_html_e( 'Create API V3 keys under Settings → Utilities → API Keys in each Rentec account. Start with read-only permissions.', 'ajcore-ra' ); ?></p>
 				<?php $save_log = get_option( self::LOG_OPTION, array() ); ?>
 				<?php if ( is_array( $save_log ) && $save_log ) : ?>
