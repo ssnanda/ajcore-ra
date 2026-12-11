@@ -1103,12 +1103,20 @@ class AJCore_RA_Rentec {
 
 	private function flatten_rentec_properties_for_ops( $rows ) {
 		$flattened = array();
-		$collect = function ( $properties, $parent_id = 0 ) use ( &$collect, &$flattened ) {
+		$seen      = array();
+		// include_subunits returns each unit twice: at the top level (sub_of set) and nested under its parent. Keep one.
+		$collect = function ( $properties, $parent_id = 0 ) use ( &$collect, &$flattened, &$seen ) {
 			foreach ( (array) $properties as $property ) {
 				if ( ! is_array( $property ) ) continue;
 				$subunits = isset( $property['subunits'] ) && is_array( $property['subunits'] ) ? $property['subunits'] : array();
 				unset( $property['subunits'] );
 				if ( $parent_id && empty( $property['sub_of'] ) ) $property['sub_of'] = $parent_id;
+				$id = absint( $property['property_id'] ?? 0 );
+				if ( $id && isset( $seen[ $id ] ) ) {
+					$collect( $subunits, $id );
+					continue;
+				}
+				$seen[ $id ] = true;
 				$flattened[] = $property;
 				$collect( $subunits, absint( $property['property_id'] ?? 0 ) );
 			}
@@ -1130,6 +1138,29 @@ class AJCore_RA_Rentec {
 		}
 		unset( $property );
 		return $flattened;
+	}
+
+	/** Vacant units: not archived, not a building with units under it, and no renter without a past move-out. */
+	private function count_vacant_rentec_units( $properties ) {
+		$parents = array();
+		foreach ( $properties as $property ) {
+			if ( ! empty( $property['sub_of'] ) ) $parents[ absint( $property['sub_of'] ) ] = true;
+		}
+		$today  = gmdate( 'Y-m-d' );
+		$vacant = 0;
+		foreach ( $properties as $property ) {
+			if ( ! empty( $property['archived'] ) || isset( $parents[ absint( $property['property_id'] ?? 0 ) ] ) ) continue;
+			$occupied = false;
+			foreach ( (array) ( $property['renters'] ?? array() ) as $renter ) {
+				$out = is_array( $renter ) ? substr( (string) ( $renter['move_out'] ?? '' ), 0, 10 ) : '';
+				if ( '' === $out || $out >= $today ) {
+					$occupied = true;
+					break;
+				}
+			}
+			if ( ! $occupied ) $vacant++;
+		}
+		return $vacant;
 	}
 
 	// ── Extra Rentec resources: messages, files, properties, tenants, leases, expenses, notes ──
@@ -1409,9 +1440,11 @@ class AJCore_RA_Rentec {
 				}
 			}
 			$rows = $get( $base . 'tenants', 600 );
-			if ( null !== $rows ) {
+			if ( null === $rows ) {
+				$errors++;
+			} else {
 				foreach ( $rows as $row ) {
-					if ( (float) ( $row['balance'] ?? 0 ) < 0 ) {
+					if ( is_array( $row ) && empty( $row['archived'] ) && (float) ( $row['balance'] ?? 0 ) < 0 ) {
 						$counts['tenants']++;
 					}
 				}
@@ -1423,7 +1456,7 @@ class AJCore_RA_Rentec {
 			$rows = $get( add_query_arg( array( 'unread_only' => 'true', 'page_size' => 100 ), $base . 'messages' ) );
 			$counts['messages'] += null === $rows ? 0 : count( $rows );
 			$rows = $get( add_query_arg( 'include_subunits', 'true', $base . 'properties' ), 600 );
-			$counts['properties'] += null === $rows ? 0 : count( $this->flatten_rentec_properties_for_ops( $rows ) );
+			$counts['properties'] += null === $rows ? 0 : $this->count_vacant_rentec_units( $this->flatten_rentec_properties_for_ops( $rows ) );
 			$rows = $get( $base . 'vendors', 600 );
 			$counts['vendors'] += null === $rows ? 0 : count( $rows );
 			$rows = $get( $base . 'owners', 600 );

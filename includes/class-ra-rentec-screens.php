@@ -48,7 +48,7 @@ class AJCore_RA_Rentec_Screens {
 				'badge' => array( 'key' => 'work_orders', 'title' => 'Open work orders' ), 'create' => 'work_order', 'filter' => 'work_order_statuses', 'detail' => 'work_order', 'row_notes' => 'work_order' ),
 			array( 'key' => 'properties', 'label' => __( 'Properties', 'ajcore-ra' ), 'fetch' => 'properties',
 				'columns' => array( 'property_id' => 'ID', 'nickname' => 'Nickname', '_address' => 'Address', 'ptype' => 'Type', 'monthly_rent' => 'Rent', 'security_dep' => 'Deposit', 'owner_id' => 'Owner ID' ),
-				'badge' => array( 'key' => 'properties', 'title' => 'Properties' ), 'create' => 'properties' ),
+				'badge' => array( 'key' => 'properties', 'title' => 'Vacant units' ), 'create' => 'properties' ),
 			array( 'key' => 'tenants', 'label' => __( 'Tenants', 'ajcore-ra' ), 'fetch' => 'tenants',
 				'columns' => array( 'renter_id' => 'ID', 'f_name' => 'First Name', 'l_name' => 'Last Name', 'company' => 'Company', 'email' => 'Email', 'phone' => 'Phone', '_property_label' => 'Property', '_amount_owed' => 'Amount Owed' ),
 				'badge' => array( 'key' => 'tenants', 'title' => 'Tenants owing money' ), 'create' => 'tenants', 'filter' => 'tenants', 'detail' => 'tenant' ),
