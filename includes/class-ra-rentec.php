@@ -375,11 +375,14 @@ class AJCore_RA_Rentec {
 			return;
 		}
 		$rentec = self::instance();
-		$rentec->render_workspace();
-		echo '<details class="ajforms-settings-card" style="margin:18px 0 14px"' . ( isset( $_GET['saved'] ) ? ' open' : '' ) . '><summary style="cursor:pointer;font-weight:600">' . esc_html__( 'Connection & API keys', 'ajcore-ra' ) . '</summary>';
+		// Collapsed side by side above the workspace; an open one takes the full row, and the shared name closes the other.
+		echo '<style>.ajra-tools{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 14px}.ajra-tools>details.ajforms-settings-card{flex:1 1 260px;min-width:0;margin:0;padding-top:10px;padding-bottom:10px}.ajra-tools>details[open]{flex-basis:100%}</style><div class="ajra-tools">';
+		echo '<details class="ajforms-settings-card" name="ajra-tools"' . ( isset( $_GET['saved'] ) ? ' open' : '' ) . '><summary style="cursor:pointer;font-weight:600">' . esc_html__( 'Connection & API keys', 'ajcore-ra' ) . '</summary>';
 		$rentec->render_settings();
 		echo '</details>';
 		$rentec->render_diagnostics();
+		echo '</div>';
+		$rentec->render_workspace();
 	}
 
 	/** Collapsed "Diagnostics" card: pulls a few raw Rentec rows with every field and offers copy buttons. */
@@ -387,7 +390,7 @@ class AJCore_RA_Rentec {
 		$accounts = $this->get_rentec_accounts_for_ops();
 		$labels   = array( 'work_orders' => 'Work Orders', 'tenants' => 'Tenants', 'leads' => 'Leads', 'applications' => 'Applications', 'vendors' => 'Vendors', 'properties' => 'Properties', 'owners' => 'Owners', 'leases' => 'Leases', 'transactions' => 'Transactions', 'files' => 'Files', 'messages' => 'Messages', 'accounts' => 'Accounts', 'products' => 'Products', 'banks' => 'Banks' );
 		?>
-		<details class="ajforms-settings-card" style="margin-bottom:14px" id="ajra-diag">
+		<details class="ajforms-settings-card" name="ajra-tools" id="ajra-diag">
 			<summary style="cursor:pointer;font-weight:600"><?php esc_html_e( 'Diagnostics', 'ajcore-ra' ); ?></summary>
 			<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0">
 				<select id="ajra-diag-resource"><?php foreach ( $labels as $key => $label ) : ?><option value="<?php echo esc_attr( $key ); ?>"><?php echo esc_html( $label ); ?></option><?php endforeach; ?></select>
@@ -3440,7 +3443,7 @@ class AJCore_RA_Rentec {
 	public function render_workspace() {
 		$settings = $this->get_settings();
 		if ( '1' !== (string) ( $settings['rentec_enabled'] ?? '0' ) ) {
-			echo '<div class="notice notice-warning inline"><p>' . esc_html__( 'Rentec Direct integration is disabled. Enable it and save the API keys below.', 'ajcore-ra' ) . '</p></div>';
+			echo '<div class="notice notice-warning inline"><p>' . esc_html__( 'Rentec Direct integration is disabled. Enable it under Connection & API keys above.', 'ajcore-ra' ) . '</p></div>';
 			return;
 		}
 		$file = dirname( __DIR__ ) . '/assets/rentec-workspace.js';
