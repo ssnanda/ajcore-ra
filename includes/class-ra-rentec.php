@@ -2430,6 +2430,16 @@ class AJCore_RA_Rentec {
 				$payload[ $optional_id ] = $value;
 			}
 		}
+		// Rentec can't update a work order (PATCH/PUT/POST on /work_orders/{id} all 405), so status and cost are set
+		// here or in Rentec's UI. Status codes per Rentec's enum; reads may return the aliases Unassigned/Assigned.
+		$status = sanitize_text_field( (string) $request->get_param( 'status' ) );
+		if ( in_array( $status, array( 'OpenU', 'OpenA', 'Parts', 'Work', 'Finalized', 'Closed' ), true ) ) {
+			$payload['status'] = $status;
+		}
+		$cost = $request->get_param( 'cost' );
+		if ( null !== $cost && '' !== $cost && is_numeric( $cost ) && (float) $cost >= 0 ) {
+			$payload['cost'] = round( (float) $cost, 2 );
+		}
 		$body = $this->request_rentec_for_ops(
 			'https://secure.rentecdirect.com/api/v3/work_orders',
 			$selected['account']['key'],
@@ -2439,11 +2449,23 @@ class AJCore_RA_Rentec {
 		if ( is_wp_error( $body ) ) {
 			return $body;
 		}
+		$work_order = is_array( $body['data'] ?? null ) ? $body['data'] : ( is_array( $body ) ? $body : array() );
+		// Report fields Rentec accepted the call with but didn't keep, so AJOps can say so instead of failing silently.
+		$ignored = array();
+		$aliases = array( 'Unassigned' => 'OpenU', 'Assigned' => 'OpenA' );
+		$saved   = (string) ( $work_order['status'] ?? '' );
+		if ( isset( $payload['status'], $work_order['status'] ) && ( $aliases[ $saved ] ?? $saved ) !== $payload['status'] ) {
+			$ignored[] = 'status';
+		}
+		if ( isset( $payload['cost'], $work_order['cost'] ) && abs( (float) $work_order['cost'] - $payload['cost'] ) > 0.001 ) {
+			$ignored[] = 'cost';
+		}
 		return rest_ensure_response(
 			array(
 				'success'    => true,
 				'account'    => $selected['id'],
-				'work_order' => $body['data'] ?? $body,
+				'work_order' => $work_order,
+				'ignored'    => $ignored,
 			)
 		);
 	}
