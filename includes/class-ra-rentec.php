@@ -778,6 +778,9 @@ class AJCore_RA_Rentec {
 			return new WP_Error( 'ajcore_rentec_response_failed', $message, array( 'status' => 429 === $status ? 429 : 424 ) );
 		}
 		if ( 'GET' !== strtoupper( (string) $method ) ) {
+			if ( isset( $payload['note'] ) && preg_match( '#/work_orders/(\d+)/notes$#', $url, $m ) ) {
+				AJCore_RA_WO_Vendor::remember_note( $this->rentec_account_of_key( $api_key ), (int) $m[1], $payload['note'], ! empty( $payload['private'] ) );
+			}
 			$this->refresh_rentec_after_write( $url, $api_key );
 		}
 		return $body;
@@ -971,32 +974,13 @@ class AJCore_RA_Rentec {
 		return $body;
 	}
 
-	/** Newest-first notes from the locally stored work-order detail (never a live call); empty until the sync has fetched it. */
-	private function cached_work_order_notes( $id, $api_key, $limit = 3 ) {
-		if ( ! $id ) {
-			return array();
-		}
-		$row = $this->read_rentec_cache( 'https://secure.rentecdirect.com/api/v3/work_orders/' . $id, $api_key );
-		if ( ! $row ) {
-			return array();
-		}
-		$body  = json_decode( $row->body, true );
-		$notes = is_array( $body ) ? ( $body['data']['notes'] ?? $body['notes'] ?? array() ) : array();
-		$out   = array();
-		foreach ( (array) $notes as $note ) {
-			if ( ! is_array( $note ) ) {
-				continue;
+	private function rentec_account_of_key( $api_key ) {
+		foreach ( $this->get_rentec_accounts_for_ops() as $id => $account ) {
+			if ( (string) ( $account['key'] ?? '' ) === (string) $api_key ) {
+				return (string) $id;
 			}
-			$text = trim( (string) ( $note['note'] ?? $note['text'] ?? $note['body'] ?? '' ) );
-			if ( '' === $text ) {
-				continue;
-			}
-			$out[] = array( 'text' => $text, 'date' => (string) ( $note['created'] ?? $note['date'] ?? $note['created_at'] ?? '' ), 'private' => ! empty( $note['private'] ) );
 		}
-		usort( $out, function ( $a, $b ) {
-			return strcmp( $b['date'], $a['date'] );
-		} );
-		return array_slice( $out, 0, $limit );
+		return '1';
 	}
 
 	/** After a successful create/note/upload, re-fetch the stored lists it can change so the screens show it straight away. */
@@ -1012,13 +996,8 @@ class AJCore_RA_Rentec {
 			'messages'     => array( 'messages' ),
 			'files'        => array( 'files' ),
 		);
-		// A note on one work order only changes that work order's stored detail.
-		if ( preg_match( '#/work_orders/(\d+)/notes$#', (string) wp_parse_url( $url, PHP_URL_PATH ), $m ) ) {
-			$detail = 'https://secure.rentecdirect.com/api/v3/work_orders/' . (int) $m[1];
-			$body   = $this->request_rentec_for_ops( $detail, $api_key );
-			if ( ! is_wp_error( $body ) ) {
-				$this->store_rentec_cache( $detail, $api_key, $body );
-			}
+		// Rentec never returns notes: nothing stored from Rentec changes (AJCore_RA_WO_Vendor::remember_note has the copy).
+		if ( preg_match( '#/work_orders/\d+/notes$#', (string) wp_parse_url( $url, PHP_URL_PATH ) ) ) {
 			return;
 		}
 		$resource = $this->rentec_resource_of( $url );
@@ -1110,7 +1089,7 @@ class AJCore_RA_Rentec {
 			}
 			$this->store_rentec_cache( $url, $api_key, $body );
 			$records = max( $records, isset( $body['data'] ) && is_array( $body['data'] ) ? count( $body['data'] ) : 0 );
-			// Notes only exist on the single work order, so keep a local copy of each not-yet-closed one (capped).
+			// Keep a local copy of each not-yet-closed work order, so its page opens without a Rentec call (capped).
 			if ( 'work_orders' === $resource ) {
 				$fetched = 0;
 				foreach ( (array) ( $body['data'] ?? array() ) as $wo ) {
@@ -2075,6 +2054,7 @@ class AJCore_RA_Rentec {
 					$wo_files[ $wid ] = ( $wo_files[ $wid ] ?? 0 ) + 1;
 				}
 			}
+			$list_notes    = AJCore_RA_WO_Vendor::list_notes( (string) $account );
 			$vendor_states = AJCore_RA_WO_Vendor::states( (string) $account ); // vendor link: awaiting / accepted / rejected / fixed
 			foreach ( $rows as &$row ) {
 				$row['_rentec_web']   = $accounts[ $account ]['web'];
@@ -2102,7 +2082,7 @@ class AJCore_RA_Rentec {
 				$done                = in_array( canonical_rentec_wo_status( (string) ( $row['status'] ?? '' ) ), array( 'Finalized', 'Closed' ), true );
 				$end                 = $done && ! empty( $row['date_resolved'] ) ? strtotime( substr( (string) $row['date_resolved'], 0, 10 ) ) : time();
 				$row['_age_days']    = $received && strtotime( $received ) ? max( 0, (int) floor( ( $end - strtotime( $received ) ) / DAY_IN_SECONDS ) ) : '';
-				$row['_notes']       = $this->cached_work_order_notes( absint( $row['workorder_id'] ?? 0 ), $accounts[ $account ]['key'] );
+				$row['_notes']       = $list_notes[ absint( $row['workorder_id'] ?? 0 ) ] ?? array();
 			}
 			unset( $row );
 			// Open work orders first (unassigned, assigned, parts, in progress), then finalized, then closed; newest first within each.
@@ -2333,9 +2313,9 @@ class AJCore_RA_Rentec {
 	 * The invoice named in a work order's "INVOICE POSTED" note ("Rentec transaction #<id>"), paid or unpaid, or null.
 	 */
 	private function wo_expense_from_notes( array $work_order, $api_key ) {
-		// Reads the stored copy of the work order only (no Rentec call), newest notes first.
-		foreach ( $this->cached_work_order_notes( absint( $work_order['workorder_id'] ?? 0 ), $api_key, 50 ) as $note ) {
-			if ( preg_match( '/Rentec transaction #\s*(\d+)/i', $note['text'], $m ) && isset( $this->rentec_wo_expenses_by_txn[ absint( $m[1] ) ] ) ) {
+		// AJCore-RA's own copy of the notes (no Rentec call), newest first.
+		foreach ( AJCore_RA_WO_Vendor::notes( $this->rentec_account_of_key( $api_key ), absint( $work_order['workorder_id'] ?? 0 ) ) as $note ) {
+			if ( preg_match( '/Rentec transaction #\s*(\d+)/i', $note['note'], $m ) && isset( $this->rentec_wo_expenses_by_txn[ absint( $m[1] ) ] ) ) {
 				$expense = $this->rentec_wo_expenses_by_txn[ absint( $m[1] ) ];
 				$this->take_unlinked_wo_expense( $expense['transaction_id'] );
 				return $expense;
@@ -2745,9 +2725,7 @@ class AJCore_RA_Rentec {
 		}
 
 		$work_order = $body['data'] ?? $body;
-		if ( ! isset( $work_order['notes'] ) && isset( $body['notes'] ) && is_array( $body['notes'] ) ) {
-			$work_order['notes'] = $body['notes'];
-		}
+		$work_order['notes'] = AJCore_RA_WO_Vendor::notes( $selected['id'], $id ); // Rentec does not return them
 		$property   = array();
 		$renter     = array();
 		$contact    = array();
@@ -2871,12 +2849,17 @@ class AJCore_RA_Rentec {
 		if ( null !== $cost && '' !== $cost && is_numeric( $cost ) && (float) $cost >= 0 ) {
 			$payload['cost'] = round( (float) $cost, 2 );
 		}
-		$body = $this->request_rentec_for_ops(
-			'https://secure.rentecdirect.com/api/v3/work_orders',
-			$selected['account']['key'],
-			'POST',
-			$payload
-		);
+		// Whether the tenant sees the work order in Rentec's tenant portal; also only settable here or in Rentec's UI.
+		$tenant_view = $request->get_param( 'tenant_view' );
+		if ( null !== $tenant_view ) {
+			$payload['tenant_view'] = rest_sanitize_boolean( $tenant_view );
+		}
+		$create = 'https://secure.rentecdirect.com/api/v3/work_orders';
+		$body   = $this->request_rentec_for_ops( $create, $selected['account']['key'], 'POST', $payload );
+		if ( is_wp_error( $body ) && isset( $payload['tenant_view'] ) && false !== stripos( $body->get_error_message(), 'tenant_view' ) ) {
+			// Rentec refused that field by name, so nothing was created: create without it and report it below.
+			$body = $this->request_rentec_for_ops( $create, $selected['account']['key'], 'POST', array_diff_key( $payload, array( 'tenant_view' => 1 ) ) );
+		}
 		if ( is_wp_error( $body ) ) {
 			return $body;
 		}
@@ -2890,6 +2873,16 @@ class AJCore_RA_Rentec {
 		}
 		if ( isset( $payload['cost'], $work_order['cost'] ) && abs( (float) $work_order['cost'] - $payload['cost'] ) > 0.001 ) {
 			$ignored[] = 'cost';
+		}
+		if ( isset( $payload['tenant_view'] ) ) {
+			$saved_view = $work_order['tenant_view'] ?? null;
+			if ( null === $saved_view && ! empty( $work_order['workorder_id'] ) ) { // not in the create answer: read it back
+				$detail     = $this->request_rentec_for_ops( $create . '/' . absint( $work_order['workorder_id'] ), $selected['account']['key'] );
+				$saved_view = is_wp_error( $detail ) ? null : ( $detail['data']['tenant_view'] ?? null );
+			}
+			if ( null === $saved_view || rest_sanitize_boolean( $saved_view ) !== $payload['tenant_view'] ) {
+				$ignored[] = 'Tenant View setting (' . ( $payload['tenant_view'] ? 'on' : 'off' ) . ')';
+			}
 		}
 		return rest_ensure_response(
 			array(
@@ -3068,7 +3061,7 @@ class AJCore_RA_Rentec {
 
 	/**
 	 * Emails a vendor about a work order. AJOps composes the text (job, tenant contact, Bill To); {link} in it becomes the
-	 * vendor's private page (AJCore_RA_WO_Vendor: accept / reject, comments, fixed, invoice). Sent plain text From/Reply-To
+	 * vendor's private page (AJCore_RA_WO_Vendor: accept / reject, comments, fixed, invoice). Sent as simple HTML, From/Reply-To
 	 * the invoice mailbox; the full message is kept on the timeline, as a private Rentec note and in AJCore's Email Log.
 	 */
 	public function email_ops_rentec_work_order_vendor( WP_REST_Request $request ) {
@@ -3091,7 +3084,7 @@ class AJCore_RA_Rentec {
 			return $link;
 		}
 		$body = AJCore_RA_WO_Vendor::insert_link( $body, $link );
-		$sent = AJCore_RA_WO_Vendor::send_mail( $to, $subject, $body );
+		$sent = AJCore_RA_WO_Vendor::send_mail( $to, $subject, $body, $link );
 		if ( is_wp_error( $sent ) ) {
 			return $sent;
 		}

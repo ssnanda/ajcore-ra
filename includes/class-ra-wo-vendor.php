@@ -19,7 +19,7 @@ if ( ! defined( 'WPINC' ) ) {
 
 class AJCore_RA_WO_Vendor {
 
-	const DB_VERSION = '1';
+	const DB_VERSION = '2';
 	const NOTE_HOOK  = 'ajcore_ra_wo_vendor_note';
 	const UPLOAD_DIR = 'ajcore-ra-wo-files';
 	const LINK_DAYS  = 180; // since the last email to the vendor
@@ -113,7 +113,20 @@ class AJCore_RA_WO_Vendor {
 				KEY link_id (link_id),
 				KEY work_order (account,workorder_id)
 			) {$cc};" );
-			$ok = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $links ) ) === $links;
+			$notes = self::t( 'notes' );
+			dbDelta( "CREATE TABLE {$notes} (
+				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+				account varchar(8) NOT NULL DEFAULT '1',
+				workorder_id bigint(20) unsigned NOT NULL,
+				note longtext NOT NULL,
+				private tinyint(1) NOT NULL DEFAULT 1,
+				author varchar(190) NOT NULL DEFAULT '',
+				created_at datetime NOT NULL,
+				PRIMARY KEY  (id),
+				KEY work_order (account,workorder_id)
+			) {$cc};" );
+			$ok = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $links ) ) === $links
+				&& $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $notes ) ) === $notes;
 		} finally {
 			$wpdb = $original; // phpcs:ignore WordPress.WP.GlobalVariablesOverride
 		}
@@ -208,6 +221,11 @@ class AJCore_RA_WO_Vendor {
 		$emails  = implode( ', ', $emails );
 		$current = self::active_link( $account, $workorder_id );
 		$site    = self::link_site();
+		// Accepted by staff before any email went out: the same vendor keeps that answer when their address is filled in.
+		if ( $current && '' === $current->to_email && $current->vendor_name === $vendor_name ) {
+			self::db()->update( self::t( 'links' ), array( 'to_email' => $emails ), array( 'id' => $current->id ) );
+			$current->to_email = $emails;
+		}
 		if ( $current && $current->to_email === $emails ) {
 			if ( $current->site_url !== $site ) { // same private link, other domain; the old address keeps working
 				self::db()->update( self::t( 'links' ), array( 'site_url' => $site ), array( 'id' => $current->id ) );
@@ -216,6 +234,11 @@ class AJCore_RA_WO_Vendor {
 			$current->vendor_name = $vendor_name ? $vendor_name : $current->vendor_name;
 			return $current;
 		}
+		return self::create_link( $account, $workorder_id, $wo_number, $vendor_name, $emails, $site );
+	}
+
+	/** New draft link: not live until mark_sent() or staff_accept() gives it a status. */
+	private static function create_link( $account, $workorder_id, $wo_number, $vendor_name, $emails, $site ) {
 		$db  = self::db();
 		$now = gmdate( 'Y-m-d H:i:s' );
 		$ok  = $db->insert( self::t( 'links' ), array(
@@ -243,10 +266,16 @@ class AJCore_RA_WO_Vendor {
 		return false !== strpos( $body, '{link}' ) ? str_replace( '{link}', $url, $body ) : $body . "\n\nAccept, reject or update this work order here (no login needed):\n" . $url;
 	}
 
+	/** A work order is with one vendor at a time: every other link to it stops working. */
+	private static function revoke_others( $link ) {
+		$db = self::db();
+		$db->query( $db->prepare( 'UPDATE ' . self::t( 'links' ) . " SET status = 'revoked', updated_at = %s WHERE account = %s AND workorder_id = %d AND id <> %d AND status <> 'revoked'", gmdate( 'Y-m-d H:i:s' ), $link->account, $link->workorder_id, $link->id ) );
+	}
+
 	public static function mark_sent( $link, $subject, $body ) {
 		$db  = self::db();
 		$now = gmdate( 'Y-m-d H:i:s' );
-		$db->query( $db->prepare( 'UPDATE ' . self::t( 'links' ) . " SET status = 'revoked', updated_at = %s WHERE account = %s AND workorder_id = %d AND id <> %d AND status <> 'revoked'", $now, $link->account, $link->workorder_id, $link->id ) );
+		self::revoke_others( $link );
 		// Sent again after a rejection: ask again. Accepted and fixed stay as they are.
 		$status = in_array( $link->status, array( 'accepted', 'fixed' ), true ) ? $link->status : 'awaiting';
 		$db->update( self::t( 'links' ), array(
@@ -261,15 +290,59 @@ class AJCore_RA_WO_Vendor {
 		self::add_event( $link, 'staff', $user && $user->exists() ? $user->display_name : '', 'sent', $body );
 	}
 
+	/** The capitals a section starts with ("PROPERTY", "BILL TO"): that first line is its heading, here and on the page. */
+	const HEADING = '/^[A-Z]{2,}(?: [A-Z]{2,})*(?=[:,(\s]|$)/';
+
 	/**
-	 * Plain-text mail from the invoice mailbox through AJCore's mail toolkit (mail profile, Email Log).
+	 * Simple, phone-friendly HTML for a vendor email written as plain text: one block per paragraph, a block starting with
+	 * CAPITALS gets that line as its heading, "Label: value" lines get a bold label, and the vendor's link is a button.
+	 */
+	private static function mail_html( $subject, $body, $link ) {
+		$url    = self::link_url( $link );
+		$button = in_array( $link->status, array( 'accepted', 'fixed' ), true ) ? 'Open Work Order' : 'Accept or Reject';
+		$html   = '';
+		foreach ( preg_split( '/\n\s*\n/', trim( str_replace( "\r\n", "\n", $body ) ) ) as $section ) {
+			$lines   = explode( "\n", trim( $section ) );
+			$heading = preg_match( self::HEADING, $lines[0] ) ? array_shift( $lines ) : '';
+			$rows    = '';
+			foreach ( $lines as $line ) {
+				$line = trim( $line );
+				if ( $line === $url ) {
+					$rows .= '<div style="margin:12px 0 4px"><a href="' . esc_url( $url ) . '" style="display:inline-block;background:#15803d;color:#ffffff;text-decoration:none;font-weight:bold;font-size:16px;padding:12px 24px;border-radius:6px">' . $button . '</a></div>';
+					continue;
+				}
+				$line  = make_clickable( esc_html( $line ) );
+				$line  = preg_replace( '/^([A-Z][A-Za-z ]{1,18}):(?= )/', '<strong>$1:</strong>', $line );
+				// Tap to call or text.
+				$line  = preg_replace_callback( '/(?<![\w\/=.@-])(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?![\w@-])/', static function ( $m ) {
+					return '<a href="tel:' . preg_replace( '/[^0-9+]/', '', $m[0] ) . '" style="color:#1d4ed8">' . $m[0] . '</a>';
+				}, $line );
+				$rows .= '<div>' . $line . '</div>';
+			}
+			$html .= '' !== $heading
+				? '<div style="border-top:1px solid #e5e7eb;padding:14px 0"><div style="font-size:13px;font-weight:bold;color:#4b5563;margin-bottom:4px">' . esc_html( $heading ) . '</div>' . $rows . '</div>'
+				: '<div style="padding:0 0 14px">' . $rows . '</div>';
+		}
+		return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>'
+			. '<body style="margin:0;padding:16px;background:#ffffff"><div style="max-width:560px;font:16px/1.5 Arial,Helvetica,sans-serif;color:#1f2937">'
+			. '<div style="font-size:20px;line-height:1.3;font-weight:bold;padding-bottom:14px">' . esc_html( $subject ) . '</div>'
+			. $html . '</div></body></html>';
+	}
+
+	/**
+	 * Mail from the invoice mailbox through AJCore's mail toolkit (mail profile, Email Log). $body is plain text; it goes
+	 * out as HTML (mail_html) with that text as the plain-text copy.
 	 *
 	 * @return true|WP_Error The provider's own reason when it refuses.
 	 */
-	public static function send_mail( array $to, $subject, $body ) {
+	public static function send_mail( array $to, $subject, $body, $link ) {
 		$mailbox = self::mailbox();
 		$name    = self::sender_name();
-		$headers = array( 'Content-Type: text/plain; charset=UTF-8' );
+		$headers = array( 'Content-Type: text/html; charset=UTF-8' );
+		$html    = self::mail_html( $subject, $body, $link );
+		$plain   = static function ( $phpmailer ) use ( $body ) {
+			$phpmailer->AltBody = $body;
+		};
 		if ( is_email( $mailbox ) ) {
 			$headers[] = 'Reply-To: ' . $name . ' <' . $mailbox . '>';
 		}
@@ -286,10 +359,12 @@ class AJCore_RA_WO_Vendor {
 			$reason = function_exists( 'ajcore_mail_error_detail' ) ? ajcore_mail_error_detail( $error ) : ( is_wp_error( $error ) ? $error->get_error_message() : '' );
 		};
 		add_action( 'wp_mail_failed', $capture, 5 );
+		add_action( 'phpmailer_init', $plain, 5 );
 		$sent = $kit
-			? (bool) $kit['send']( $to, $subject, $body, $headers, $mailbox, $name, $profile )
-			: (bool) wp_mail( $to, $subject, $body, array_merge( $headers, is_email( $mailbox ) ? array( 'From: ' . $name . ' <' . $mailbox . '>' ) : array() ) );
+			? (bool) $kit['send']( $to, $subject, $html, $headers, $mailbox, $name, $profile )
+			: (bool) wp_mail( $to, $subject, $html, array_merge( $headers, is_email( $mailbox ) ? array( 'From: ' . $name . ' <' . $mailbox . '>' ) : array() ) );
 		remove_action( 'wp_mail_failed', $capture, 5 );
+		remove_action( 'phpmailer_init', $plain, 5 );
 		if ( $sent ) {
 			return true;
 		}
@@ -343,6 +418,86 @@ class AJCore_RA_WO_Vendor {
 		);
 	}
 
+	// ── Work order notes ────────────────────────────────────────────────────────
+	// Rentec's API takes notes but never returns them (no `notes` on the work order, 405 on GET …/notes), so every note
+	// sent to Rentec is also kept here. Notes typed in Rentec itself cannot be shown.
+
+	/** account => workorder_id => notes, newest first; one query per account and request. */
+	private static $notes = array();
+
+	public static function remember_note( $account, $workorder_id, $note, $private ) {
+		self::maybe_install();
+		$user = wp_get_current_user();
+		self::db()->insert( self::t( 'notes' ), array(
+			'account'      => (string) $account,
+			'workorder_id' => absint( $workorder_id ),
+			'note'         => (string) $note,
+			'private'      => $private ? 1 : 0,
+			'author'       => $user && $user->exists() ? mb_substr( $user->display_name, 0, 190 ) : '',
+			'created_at'   => gmdate( 'Y-m-d H:i:s' ),
+		) );
+		unset( self::$notes[ (string) $account ] );
+	}
+
+	/** Every note sent to Rentec for a work order, newest first, with Rentec's field names. */
+	public static function notes( $account, $workorder_id ) {
+		$account = (string) $account;
+		if ( ! isset( self::$notes[ $account ] ) ) {
+			self::maybe_install();
+			$db                      = self::db();
+			self::$notes[ $account ] = array();
+			foreach ( (array) $db->get_results( $db->prepare( 'SELECT * FROM ' . self::t( 'notes' ) . ' WHERE account = %s ORDER BY id DESC', $account ) ) as $row ) {
+				self::$notes[ $account ][ (int) $row->workorder_id ][] = array(
+					'note_id' => (int) $row->id,
+					'note'    => $row->note,
+					'private' => (bool) $row->private,
+					'author'  => $row->author,
+					'created' => str_replace( ' ', 'T', $row->created_at ) . 'Z',
+				);
+			}
+		}
+		return self::$notes[ $account ][ absint( $workorder_id ) ] ?? array();
+	}
+
+	/** Notes and vendor timeline of every work order for the list: workorder_id => newest first (10 at most). */
+	public static function list_notes( $account ) {
+		self::notes( $account, 0 ); // loads the account
+		$out = array();
+		foreach ( self::$notes[ (string) $account ] as $id => $notes ) {
+			foreach ( $notes as $note ) {
+				// Copies of timeline entries: the timeline below has the original.
+				if ( ! preg_match( '/^(EMAILED VENDOR|VENDOR UPDATE|TO VENDOR) — /u', $note['note'] ) ) {
+					$out[ $id ][] = array( 'text' => $note['note'], 'date' => $note['created'], 'private' => $note['private'], 'by' => $note['author'] );
+				}
+			}
+		}
+		$db     = self::db();
+		$events = (array) $db->get_results( $db->prepare( 'SELECT e.workorder_id, e.actor, e.actor_name, e.type, e.body, e.created_at, l.vendor_name FROM ' . self::t( 'events' ) . ' e JOIN ' . self::t( 'links' ) . " l ON l.id = e.link_id WHERE e.account = %s AND l.status <> 'draft'", $account ) );
+		$verbs  = array( 'accepted' => 'accepted', 'rejected' => 'rejected', 'fixed' => 'marked it fixed', 'comment' => 'commented' );
+		foreach ( $events as $event ) {
+			if ( 'vendor' === $event->actor ) {
+				$text = $event->vendor_name . ' ' . ( $verbs[ $event->type ] ?? $event->type );
+			} elseif ( 'comment' === $event->type ) {
+				$text = 'To ' . $event->vendor_name;
+			} else {
+				$text = ( 'sent' === $event->type ? 'Emailed ' : 'Marked accepted for ' ) . $event->vendor_name;
+			}
+			$out[ (int) $event->workorder_id ][] = array(
+				'text'    => $text . ( 'sent' !== $event->type && '' !== $event->body ? ': ' . $event->body : '' ),
+				'date'    => str_replace( ' ', 'T', $event->created_at ) . 'Z',
+				'private' => true,
+				'by'      => 'staff' === $event->actor ? $event->actor_name : '',
+			);
+		}
+		foreach ( $out as $id => $notes ) {
+			usort( $notes, static function ( $a, $b ) {
+				return strcmp( $b['date'], $a['date'] );
+			} );
+			$out[ $id ] = array_slice( $notes, 0, 10 );
+		}
+		return $out;
+	}
+
 	/** Vendor state for the Work Orders list: workorder_id => status, vendor, pay_url, reply (last word is the vendor's comment). */
 	public static function states( $account ) {
 		self::maybe_install();
@@ -390,11 +545,59 @@ class AJCore_RA_WO_Vendor {
 			'callback'            => array( __CLASS__, 'staff_comment' ),
 			'permission_callback' => array( 'AJCore_Extensions', 'can_manage_ops' ),
 		) );
+		register_rest_route( AJCore_Extensions::rest_namespace(), '/ops/rentec/work-orders/(?P<id>\d+)/vendor-accept', array(
+			'methods'             => WP_REST_Server::CREATABLE,
+			'callback'            => array( __CLASS__, 'staff_accept' ),
+			'permission_callback' => array( 'AJCore_Extensions', 'can_manage_ops' ),
+		) );
 	}
 
 	public static function catalog( $catalog ) {
+		$catalog[] = array( 'surface' => 'OPS', 'method' => 'POST', 'path' => '/ops/rentec/work-orders/{id}/vendor-accept', 'auth' => 'Admin', 'purpose' => 'Marks a work order accepted for the vendor (they said yes by phone or text); emails nobody.', 'app' => 'OPS / Rentec' );
 		$catalog[] = array( 'surface' => 'OPS', 'method' => 'POST', 'path' => '/ops/rentec/work-orders/{id}/vendor-comment', 'auth' => 'Admin', 'purpose' => 'Comment the vendor sees on their work order link; emails them.', 'app' => 'OPS / Rentec' );
 		return $catalog;
+	}
+
+	/**
+	 * Staff accept for the vendor. Uses the vendor's live link; when the job is now with another vendor, or nobody was
+	 * emailed yet, that vendor gets a new link (and the previous vendor's stops working). Emails nobody.
+	 */
+	public static function staff_accept( WP_REST_Request $request ) {
+		$account = AJCore_RA_Rentec::account_id_for( $request );
+		if ( is_wp_error( $account ) ) {
+			return $account;
+		}
+		self::maybe_install();
+		$id     = absint( $request->get_param( 'id' ) );
+		$vendor = trim( sanitize_text_field( (string) $request->get_param( 'vendor_name' ) ) );
+		$emails = array_unique( array_map( 'strtolower', array_filter( array_map( 'sanitize_email', preg_split( '/[,;\s]+/', (string) $request->get_param( 'to' ) ) ), 'is_email' ) ) );
+		sort( $emails );
+		$emails = implode( ', ', $emails );
+		$link   = self::active_link( $account, $id );
+		if ( ! $link && '' === $vendor ) {
+			return new WP_Error( 'ajcore_wo_vendor_none', __( 'Assign a vendor in Rentec first.', 'ajcore-ra' ), array( 'status' => 409 ) );
+		}
+		if ( $link && '' !== $vendor && $link->vendor_name !== $vendor && ( '' === $emails || $link->to_email !== $emails ) ) {
+			$link = null; // reassigned since the last email
+		}
+		if ( $link && in_array( $link->status, array( 'accepted', 'fixed' ), true ) ) {
+			return new WP_Error( 'ajcore_wo_vendor_done', __( 'Already accepted.', 'ajcore-ra' ), array( 'status' => 409 ) );
+		}
+		if ( ! $link ) {
+			$link = self::create_link( $account, $id, sanitize_text_field( (string) $request->get_param( 'wo_number' ) ), $vendor, $emails, self::link_site() );
+			if ( is_wp_error( $link ) ) {
+				return $link;
+			}
+		}
+		$user  = wp_get_current_user();
+		$event = self::add_event( $link, 'staff', $user && $user->exists() ? $user->display_name : '', 'accepted', '' );
+		if ( ! $event ) {
+			return new WP_Error( 'ajcore_wo_vendor_save', __( 'That could not be saved.', 'ajcore-ra' ), array( 'status' => 500 ) );
+		}
+		self::set_status( $link, 'accepted' );
+		self::revoke_others( $link );
+		self::queue_note( $event );
+		return rest_ensure_response( array( 'success' => true, 'vendor_thread' => self::thread( $account, $id ) ) );
 	}
 
 	public static function staff_comment( WP_REST_Request $request ) {
@@ -408,14 +611,15 @@ class AJCore_RA_WO_Vendor {
 		if ( '' === $text ) {
 			return new WP_Error( 'ajcore_wo_vendor_comment', __( 'Write a comment first.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
-		if ( ! $link ) {
+		if ( ! $link || '' === $link->to_email ) {
 			return new WP_Error( 'ajcore_wo_vendor_none', __( 'Email the vendor first: no vendor has a link to this work order.', 'ajcore-ra' ), array( 'status' => 409 ) );
 		}
 		$wo   = 'WO #' . $link->wo_number;
 		$sent = self::send_mail(
 			array_map( 'trim', explode( ',', $link->to_email ) ),
 			'New comment: ' . ( '' !== $link->subject ? $link->subject : $wo ),
-			"New comment on {$wo}:\n\n{$text}\n\nReply or update the work order here (no login needed):\n" . self::link_url( $link )
+			"New comment on {$wo}:\n\n{$text}\n\nReply on the work order page (no login needed):\n" . self::link_url( $link ),
+			$link
 		);
 		if ( is_wp_error( $sent ) ) {
 			return $sent; // nothing is added to the timeline
@@ -446,7 +650,7 @@ class AJCore_RA_WO_Vendor {
 		$labels  = array( 'accepted' => 'ACCEPTED', 'rejected' => 'REJECTED', 'fixed' => 'FIXED', 'comment' => 'comment' );
 		$methods = self::pay_methods();
 		$lines   = array(
-			'vendor' === $event->actor ? sprintf( 'VENDOR UPDATE — %s: %s', $link->vendor_name, $labels[ $event->type ] ?? $event->type ) : sprintf( 'TO VENDOR — %s (by %s)', $link->vendor_name, $event->actor_name ),
+			'vendor' === $event->actor || 'accepted' === $event->type ? sprintf( 'VENDOR UPDATE — %s: %s', $link->vendor_name, $labels[ $event->type ] ?? $event->type ) . ( 'vendor' === $event->actor ? '' : sprintf( ' (marked by %s)', $event->actor_name ) ) : sprintf( 'TO VENDOR — %s (by %s)', $link->vendor_name, $event->actor_name ),
 			$event->body,
 			$event->pay_method ? 'Pay by: ' . ( $methods[ $event->pay_method ]['label'] ?? $event->pay_method ) . ( '' !== $event->pay_detail ? ' — ' . $event->pay_detail : '' ) : '',
 		);
@@ -694,7 +898,7 @@ class AJCore_RA_WO_Vendor {
 			// One block per paragraph; a block starting with CAPITALS (PROPERTY, BILL TO…) gets that line as its heading.
 			foreach ( preg_split( '/\n\s*\n/', $job ) as $section ) {
 				$lines   = explode( "\n", trim( $section ), 2 );
-				$heading = (bool) preg_match( '/^[A-Z]{2,}(?: [A-Z]{2,})*(?=[:,(\s]|$)/', $lines[0] );
+				$heading = (bool) preg_match( self::HEADING, $lines[0] );
 				echo '<div class="text' . ( $heading ? ' block' : '' ) . '">' . ( $heading ? '<b>' . make_clickable( esc_html( $lines[0] ) ) . "</b>\n" . make_clickable( esc_html( $lines[1] ?? '' ) ) : make_clickable( esc_html( trim( $section ) ) ) ) . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput
 			}
 		?></div></details>
@@ -751,7 +955,7 @@ class AJCore_RA_WO_Vendor {
 				// Staff show as the office, not by name; the emailed text is already under Work order details.
 				?>
 				<li>
-					<b><?php echo esc_html( 'vendor' === $event->actor ? $event->actor_name : self::sender_name() ); ?></b> <?php echo esc_html( $verbs[ $event->type ] ?? $event->type ); ?>
+					<b><?php echo esc_html( 'vendor' === $event->actor ? $event->actor_name : self::sender_name() ); ?></b> <?php echo esc_html( 'staff' === $event->actor && 'accepted' === $event->type ? 'marked it accepted for you' : ( $verbs[ $event->type ] ?? $event->type ) ); ?>
 					<small><?php echo esc_html( get_date_from_gmt( $event->created_at, 'M j, Y g:i A' ) ); ?></small>
 					<?php if ( 'sent' !== $event->type && '' !== $event->body ) : ?><div class="text"><?php echo esc_html( $event->body ); ?></div><?php endif; ?>
 					<?php if ( '' !== $event->pay_method ) : ?><div class="text">Pay by: <?php echo esc_html( ( $methods[ $event->pay_method ]['label'] ?? '' ) . ( '' !== $event->pay_detail ? ' · ' . $event->pay_detail : '' ) ); ?></div><?php endif; ?>
