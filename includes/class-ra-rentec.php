@@ -3015,8 +3015,9 @@ class AJCore_RA_Rentec {
 			return $link;
 		}
 		$body = AJCore_RA_WO_Vendor::insert_link( $body, $link );
-		if ( ! AJCore_RA_WO_Vendor::send_mail( $to, $subject, $body ) ) {
-			return new WP_Error( 'ajcore_rentec_email_failed', __( 'The email could not be sent. Check the SMTP settings.', 'ajcore-ra' ), array( 'status' => 500 ) );
+		$sent = AJCore_RA_WO_Vendor::send_mail( $to, $subject, $body );
+		if ( is_wp_error( $sent ) ) {
+			return $sent;
 		}
 		AJCore_RA_WO_Vendor::mark_sent( $link, $subject, $body );
 

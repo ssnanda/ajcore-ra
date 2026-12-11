@@ -218,7 +218,11 @@ class AJCore_RA_WO_Vendor {
 		self::add_event( $link, 'staff', $user && $user->exists() ? $user->display_name : '', 'sent', $body );
 	}
 
-	/** Plain-text mail from the invoice mailbox through AJCore's mail toolkit (SMTP profile, Email Log). */
+	/**
+	 * Plain-text mail from the invoice mailbox through AJCore's mail toolkit (mail profile, Email Log).
+	 *
+	 * @return true|WP_Error The provider's own reason when it refuses.
+	 */
 	public static function send_mail( array $to, $subject, $body ) {
 		$mailbox = self::mailbox();
 		$name    = sanitize_text_field( (string) apply_filters( 'ajcore_ra_rentec_vendor_mailbox_name', 'Invoices' ) );
@@ -234,9 +238,24 @@ class AJCore_RA_WO_Vendor {
 		// The profile marked Default on AJ Core Mail (the toolkit's own default is the metered customer one, which sends
 		// as this site's donotreply@, not the invoice mailbox). The toolkit forces From through PHPMailer.
 		$profile = function_exists( 'ajcore_default_mail_profile' ) ? ajcore_default_mail_profile( get_option( 'ajforms_settings', array() ) ) : '';
-		return $kit
+		$reason  = '';
+		$capture = static function ( $error ) use ( &$reason ) {
+			$reason = function_exists( 'ajcore_mail_error_detail' ) ? ajcore_mail_error_detail( $error ) : ( is_wp_error( $error ) ? $error->get_error_message() : '' );
+		};
+		add_action( 'wp_mail_failed', $capture, 5 );
+		$sent = $kit
 			? (bool) $kit['send']( $to, $subject, $body, $headers, $mailbox, $name, $profile )
 			: (bool) wp_mail( $to, $subject, $body, array_merge( $headers, is_email( $mailbox ) ? array( 'From: ' . $name . ' <' . $mailbox . '>' ) : array() ) );
+		remove_action( 'wp_mail_failed', $capture, 5 );
+		if ( $sent ) {
+			return true;
+		}
+		return new WP_Error(
+			'ajcore_wo_vendor_mail',
+			/* translators: 1: sender address, 2: mail profile and the provider's reason */
+			sprintf( __( 'Not sent from %1$s. %2$s', 'ajcore-ra' ), $mailbox, '' !== $reason ? wp_strip_all_tags( $reason ) : __( 'no reason given', 'ajcore-ra' ) ),
+			array( 'status' => 424 ) // not 5xx: the live proxy replaces those bodies
+		);
 	}
 
 	public static function mailbox() {
@@ -355,8 +374,8 @@ class AJCore_RA_WO_Vendor {
 			'New comment: ' . ( '' !== $link->subject ? $link->subject : $wo ),
 			"New comment on {$wo}:\n\n{$text}\n\nReply or update the work order here (no login needed):\n" . self::link_url( $link )
 		);
-		if ( ! $sent ) {
-			return new WP_Error( 'ajcore_wo_vendor_mail', __( 'The email to the vendor could not be sent, so the comment was not added. Check the SMTP settings.', 'ajcore-ra' ), array( 'status' => 500 ) );
+		if ( is_wp_error( $sent ) ) {
+			return $sent; // nothing is added to the timeline
 		}
 		self::db()->update( self::t( 'links' ), array( 'sent_at' => gmdate( 'Y-m-d H:i:s' ) ), array( 'id' => $link->id ) );
 		$user  = wp_get_current_user();
