@@ -592,7 +592,40 @@ class AJCore_RA_Rentec {
 		return array( 'id' => $account, 'account' => $accounts[ $account ], 'accounts' => $accounts );
 	}
 
+	/**
+	 * Rentec allows 60 calls a minute per API key, shared by every caller (screens, Sync now, the 10-minute background
+	 * sync). Calls are counted per key across PHP processes (a short-lived transient of timestamps, approximate under
+	 * races) and kept to RENTEC_CALL_BUDGET a minute: the background job waits for the window to free up; a screen or
+	 * Sync now step gets a 429 at once instead of waiting (no long requests behind the proxy).
+	 *
+	 * @return true|WP_Error
+	 */
+	private function rentec_take_call_slot( $api_key ) {
+		$key = 'ajra_rentec_calls_' . md5( $api_key );
+		for ( $attempt = 0; $attempt < 3; $attempt++ ) {
+			$now   = microtime( true );
+			$calls = array_values( array_filter( (array) get_transient( $key ), static function ( $t ) use ( $now ) {
+				return is_numeric( $t ) && $now - (float) $t < 60;
+			} ) );
+			if ( count( $calls ) < self::RENTEC_CALL_BUDGET ) {
+				$calls[] = $now;
+				set_transient( $key, $calls, 120 );
+				return true;
+			}
+			$wait = (int) ceil( 60 - ( $now - (float) min( $calls ) ) ) + 1;
+			if ( ! wp_doing_cron() ) {
+				return new WP_Error( 'ajcore_rentec_rate_limited', sprintf( __( 'Rentec allows 60 requests a minute and that is used up. Try again in %d seconds.', 'ajcore-ra' ), max( 1, $wait ) ), array( 'status' => 429 ) );
+			}
+			sleep( min( 61, max( 1, $wait ) ) );
+		}
+		return new WP_Error( 'ajcore_rentec_rate_limited', __( 'Rentec allows 60 requests a minute and that is used up.', 'ajcore-ra' ), array( 'status' => 429 ) );
+	}
+
 	private function request_rentec_for_ops( $url, $api_key, $method = 'GET', $payload = null ) {
+		$slot = $this->rentec_take_call_slot( $api_key );
+		if ( is_wp_error( $slot ) ) {
+			return $slot;
+		}
 		$this->rentec_live_calls++;
 		$args = array(
 			'method'      => $method,
@@ -645,6 +678,12 @@ class AJCore_RA_Rentec {
 
 	/** Live Rentec calls made while answering this request (a screen read from the local copy makes none). */
 	private $rentec_live_calls = 0;
+
+	/** Rentec calls a minute per API key AJCore-RA allows itself (Rentec's cap is 60; the rest is headroom). */
+	const RENTEC_CALL_BUDGET = 50;
+
+	/** Lists already fetched live in this PHP request (url + key), so Refresh asks Rentec for each one once. */
+	private $rentec_request_memo = array();
 
 	/** A stored copy older than this is treated as missing and re-fetched live (the background job normally keeps it far fresher). */
 	private function rentec_cache_max_age() {
@@ -778,6 +817,10 @@ class AJCore_RA_Rentec {
 
 	/** GET through the local copy. Falls back to a live call (and stores it) when missing, too old, or bypassed; serves the old copy if Rentec is unreachable. */
 	private function cached_rentec_for_ops( $url, $api_key, $ttl = 0 ) {
+		$memo_key = md5( $api_key . '|' . $url );
+		if ( isset( $this->rentec_request_memo[ $memo_key ] ) ) {
+			return $this->rentec_request_memo[ $memo_key ];
+		}
 		$row = $this->read_rentec_cache( $url, $api_key );
 		// Like Stripe: screens read the local copy and never wait on Rentec. Lists the 10-minute Rentec Sync keeps
 		// fresh are served at any age; anything else falls back to the general max age. Rentec is called only when
@@ -795,6 +838,7 @@ class AJCore_RA_Rentec {
 		$body = $this->request_rentec_for_ops( $url, $api_key );
 		if ( ! is_wp_error( $body ) ) {
 			$this->store_rentec_cache( $url, $api_key, $body );
+			$this->rentec_request_memo[ $memo_key ] = $body;
 			return $body;
 		}
 		if ( $row ) {
@@ -949,10 +993,19 @@ class AJCore_RA_Rentec {
 			if ( 'work_orders' === $resource ) {
 				$fetched = 0;
 				foreach ( (array) ( $body['data'] ?? array() ) as $wo ) {
-					if ( $fetched >= 60 || ! is_array( $wo ) || empty( $wo['workorder_id'] ) || 'Closed' === ( $wo['status'] ?? '' ) ) {
+					if ( $fetched >= 30 || ! is_array( $wo ) || empty( $wo['workorder_id'] ) || 'Closed' === ( $wo['status'] ?? '' ) ) {
 						continue;
 					}
 					$detail_url = 'https://secure.rentecdirect.com/api/v3/work_orders/' . absint( $wo['workorder_id'] );
+					// Unchanged since the stored copy (same last_modified): no call. Rentec's 60/minute cap is shared.
+					$stored = $this->read_rentec_cache( $detail_url, $api_key );
+					if ( $stored && '' !== (string) ( $wo['last_modified'] ?? '' ) ) {
+						$stored_body = json_decode( $stored->body, true );
+						$stored_wo   = is_array( $stored_body ) ? ( $stored_body['data'] ?? $stored_body ) : array();
+						if ( is_array( $stored_wo ) && (string) ( $stored_wo['last_modified'] ?? '' ) === (string) $wo['last_modified'] ) {
+							continue;
+						}
+					}
 					$detail     = $this->request_rentec_for_ops( $detail_url, $api_key );
 					if ( ! is_wp_error( $detail ) ) {
 						$this->store_rentec_cache( $detail_url, $api_key, $detail );
