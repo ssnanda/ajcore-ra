@@ -44,7 +44,7 @@ class AJCore_RA_Rentec_Screens {
 	private static function resources() {
 		return array(
 			array( 'key' => 'work_orders', 'label' => __( 'Work Orders', 'ajcore-ra' ), 'fetch' => 'work_orders',
-				'columns' => array( '_wo_status' => 'WO', 'wo_number' => '#', 'status' => 'St', '_property_renter' => 'Property · Tenant', '_description' => 'Issue', '_assigned_to' => 'Assigned To', 'date_received' => 'Received', 'cost' => 'Cost', '_notes' => 'Notes' ),
+				'columns' => array( 'date_received' => 'Received', '_wo_status' => 'Workflow', 'wo_number' => '#', 'status' => 'Status', '_property_renter' => 'Property · Tenant', '_description' => 'Issue', '_assigned_to' => 'Assigned To', 'cost' => 'Cost', '_notes' => 'Notes' ),
 				'badge' => array( 'key' => 'work_orders', 'title' => 'Open work orders' ), 'create' => 'work_order', 'filter' => 'work_order_statuses', 'detail' => 'work_order', 'row_notes' => 'work_order' ),
 			// Invoices: expenses on the Unpaid Invoices bank plus every work-order invoice ("WO #" in Memo), paid or not.
 			array( 'key' => 'invoices', 'label' => __( 'Invoices', 'ajcore-ra' ), 'fetch' => 'invoices',

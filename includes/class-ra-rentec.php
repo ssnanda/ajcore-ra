@@ -1859,10 +1859,10 @@ class AJCore_RA_Rentec {
 				$row['_description'] = sanitize_text_field( (string) ( $row['short_desc'] ?? '' ) );
 				$row['_details']     = sanitize_textarea_field( (string) ( $row['description'] ?? '' ) );
 				$row['_renter_name'] = sanitize_text_field( (string) ( $renters[ absint( $row['renter_id'] ?? 0 ) ] ?? '' ) );
-				// AJOps workflow (WO Status): NEW (nothing on file) → INV (invoice attached to the work order) → UNPD
+				// AJOps workflow: OPEN (no expense posted yet, even with an invoice attached) → UNPD
 				// (expense posted to the Unpaid Invoices bank) → PAID (moved to a real bank in Rentec).
 				$row['_files_count'] = $wo_files[ absint( $row['workorder_id'] ?? 0 ) ] ?? 0;
-				$row['_wo_status']   = $expense ? ( 'Paid' === $expense['status'] ? 'PAID' : 'UNPD' ) : ( $row['_files_count'] ? 'INV' : 'NEW' );
+				$row['_wo_status']   = $expense ? ( 'Paid' === $expense['status'] ? 'PAID' : 'UNPD' ) : 'OPEN';
 				// Property · tenant in one short cell: street with USPS suffixes, tenant as initial + last name.
 				$row['_property_renter'] = trim( self::short_street( $row['_address'] ) . ( '' !== $row['_renter_name'] ? ' · ' . self::short_person( $row['_renter_name'] ) : '' ), ' ·' );
 				$received            = substr( (string) ( $row['date_received'] ?? '' ), 0, 10 );
