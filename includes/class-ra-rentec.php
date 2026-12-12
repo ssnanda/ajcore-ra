@@ -1089,16 +1089,20 @@ class AJCore_RA_Rentec {
 			}
 			$this->store_rentec_cache( $url, $api_key, $body );
 			$records = max( $records, isset( $body['data'] ) && is_array( $body['data'] ) ? count( $body['data'] ) : 0 );
-			// Keep a local copy of each not-yet-closed work order, so its page opens without a Rentec call (capped).
+			// Keep a local copy of each not-yet-closed work order, so its page opens without a Rentec call (capped). A closed
+			// one is only re-read when a copy from before it was closed (or last changed) is stored.
 			if ( 'work_orders' === $resource ) {
 				$fetched = 0;
 				foreach ( (array) ( $body['data'] ?? array() ) as $wo ) {
-					if ( $fetched >= 30 || ! is_array( $wo ) || empty( $wo['workorder_id'] ) || 'Closed' === ( $wo['status'] ?? '' ) ) {
+					if ( $fetched >= 30 || ! is_array( $wo ) || empty( $wo['workorder_id'] ) ) {
 						continue;
 					}
 					$detail_url = 'https://secure.rentecdirect.com/api/v3/work_orders/' . absint( $wo['workorder_id'] );
 					// Unchanged since the stored copy (same last_modified): no call. Rentec's 60/minute cap is shared.
 					$stored = $this->read_rentec_cache( $detail_url, $api_key );
+					if ( 'Closed' === ( $wo['status'] ?? '' ) && ( ! $stored || '' === (string) ( $wo['last_modified'] ?? '' ) ) ) {
+						continue;
+					}
 					if ( $stored && '' !== (string) ( $wo['last_modified'] ?? '' ) ) {
 						$stored_body = json_decode( $stored->body, true );
 						$stored_wo   = is_array( $stored_body ) ? ( $stored_body['data'] ?? $stored_body ) : array();
@@ -2713,6 +2717,28 @@ class AJCore_RA_Rentec {
 		return isset( $body['data'] ) && is_array( $body['data'] ) ? $body['data'] : $body;
 	}
 
+	/**
+	 * A work order's own stored copy with the Work Orders list's values on top when the list was synced later, so its
+	 * page never shows an older status, cost or vendor than the list. No Rentec call.
+	 */
+	private function work_order_with_list_values( array $work_order, $id, $api_key ) {
+		$list_url = $this->rentec_list_url( 'work_orders' );
+		$list     = $this->read_rentec_cache( $list_url, $api_key );
+		$own      = $this->read_rentec_cache( 'https://secure.rentecdirect.com/api/v3/work_orders/' . absint( $id ), $api_key );
+		if ( ! $list || ( $own && $list->synced_at < $own->synced_at ) ) {
+			return $work_order;
+		}
+		$body = json_decode( $list->body, true );
+		foreach ( is_array( $body ) ? (array) ( $body['data'] ?? array() ) : array() as $row ) {
+			if ( is_array( $row ) && absint( $row['workorder_id'] ?? 0 ) === absint( $id ) ) {
+				return array_merge( $work_order, array_filter( $row, static function ( $value ) {
+					return null !== $value;
+				} ) );
+			}
+		}
+		return $work_order;
+	}
+
 	public function get_ops_rentec_work_order( WP_REST_Request $request ) {
 		$selected = $this->get_rentec_account_for_ops_request( $request );
 		if ( is_wp_error( $selected ) ) {
@@ -2724,7 +2750,7 @@ class AJCore_RA_Rentec {
 			return $body;
 		}
 
-		$work_order = $body['data'] ?? $body;
+		$work_order = $this->work_order_with_list_values( (array) ( $body['data'] ?? $body ), $id, $selected['account']['key'] );
 		$work_order['notes'] = AJCore_RA_WO_Vendor::notes( $selected['id'], $id ); // Rentec does not return them
 		$property   = array();
 		$renter     = array();
