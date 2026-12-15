@@ -2612,6 +2612,7 @@ class AJCore_RA_Rentec {
 		$api_key       = $selected['account']['key'];
 		$now           = time();
 		$fetch_results = $this->fetch_rentec_tenant_transactions_concurrent( $renter_ids, $api_key );
+		$rent_ids      = $this->rentec_rent_category_ids( $api_key );
 
 		$results   = array();
 		$retryable = array();
@@ -2626,18 +2627,37 @@ class AJCore_RA_Rentec {
 				$errors++;
 				continue;
 			}
-			$true_balance = 0.0;
+			$dated = array();
 			foreach ( $outcome['entries'] as $entry ) {
 				$ts = isset( $entry['transaction_time'] ) ? strtotime( (string) $entry['transaction_time'] ) : false;
 				if ( false === $ts || $ts > $now ) {
 					continue;
 				}
-				$true_balance += (float) ( $entry['amount'] ?? 0 );
+				$dated[] = array( 'ts' => $ts, 'amount' => (float) ( $entry['amount'] ?? 0 ), 'category' => (string) ( $entry['category_id'] ?? '' ) );
+			}
+			usort( $dated, static function ( $a, $b ) {
+				return $a['ts'] <=> $b['ts'];
+			} );
+			// Rent in arrears for the judgment (AOC-CVM-401): rent charges since the balance was last clear, less the
+			// payments since then (applied to rent first), never more than the balance. Late fees and other charges are left out.
+			$true_balance = 0.0;
+			$rent_owed    = 0.0;
+			foreach ( $dated as $entry ) {
+				$true_balance += $entry['amount'];
+				if ( $true_balance >= -0.01 ) {
+					$rent_owed = 0.0;
+				} elseif ( $entry['amount'] > 0 ) {
+					$rent_owed = max( 0.0, $rent_owed - $entry['amount'] );
+				} elseif ( isset( $rent_ids[ $entry['category'] ] ) ) {
+					$rent_owed -= $entry['amount'];
+				}
 			}
 			$results[] = array(
 				'renter_id'    => $renter_id,
 				'true_balance' => round( $true_balance, 2 ),
 				'overdue'      => $true_balance < -0.01,
+				// null when the chart of accounts could not be read; AJOps then falls back to the whole balance.
+				'rent_balance' => null === $rent_ids ? null : round( min( $rent_owed, max( 0.0, -$true_balance ) ), 2 ),
 			);
 		}
 
@@ -2650,6 +2670,25 @@ class AJCore_RA_Rentec {
 				'errors'    => $errors,
 			)
 		);
+	}
+
+	/**
+	 * Category IDs of the income accounts that hold rent ("Rent", "Rental Income", "Prorated Rent"), as keys;
+	 * null when the chart of accounts is unavailable. Rentec's API has no rent flag, so this goes by account name.
+	 */
+	private function rentec_rent_category_ids( $api_key ) {
+		$accounts = $this->cached_rentec_for_ops( $this->rentec_list_url( 'accounts' ), $api_key, 600 );
+		if ( is_wp_error( $accounts ) ) {
+			return null;
+		}
+		$ids = array();
+		foreach ( (array) ( $accounts['data'] ?? array() ) as $account ) {
+			$name = (string) ( is_array( $account ) ? ( $account['name'] ?? '' ) : '' );
+			if ( 'I' === ( $account['type'] ?? '' ) && preg_match( '/\brent/i', $name ) && ! preg_match( '/late|fee|deposit|pet|parking|util|damage|applic/i', $name ) ) {
+				$ids[ (string) ( $account['category_id'] ?? '' ) ] = true;
+			}
+		}
+		return $ids;
 	}
 
 	/**
