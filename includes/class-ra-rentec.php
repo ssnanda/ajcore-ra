@@ -33,17 +33,12 @@ class AJCore_RA_Rentec {
 	private static $instance = null;
 
 	/**
-	 * Renters insurance policies, which Rentec's API cannot hold: [ Rentec account id => [ renter_id => policy ] ].
-	 * Edited from AJOps' Insurance tab and shown on its lease roster.
-	 */
-	const INSURANCE_OPTION = 'ajcore_ra_rentec_insurance';
-
-	/**
-	 * Files staff marked as the current lease or insurance, which Rentec cannot record:
-	 * [ Rentec account id => [ 'lease'|'insurance' => [ 'renter_id:123'|'property_id:45' => file row ] ] ].
+	 * Files staff marked as the current lease, insurance or notice, which Rentec cannot record:
+	 * [ Rentec account id => [ 'lease'|'insurance'|'notice' => [ 'renter_id:123'|'property_id:45' => file row ] ] ].
 	 * The file row is kept so marked files stay listed after they leave Rentec's newest 100.
 	 */
 	const CURRENT_FILES_OPTION = 'ajcore_ra_rentec_current_files';
+	const CURRENT_FILE_KINDS   = array( 'lease' => 'Lease', 'insurance' => 'Insurance', 'notice' => 'Notice' );
 
 	/** Request param => Rentec transactions param (verified live 2026-12-10; with neither, Rentec returns the last 12 months). */
 	const RENTEC_TX_DATE_PARAMS = array( 'from' => 'start_date', 'to' => 'end_date' );
@@ -1431,8 +1426,10 @@ class AJCore_RA_Rentec {
 		register_rest_route( $ns, '/ops/rentec/diagnostics', array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_diagnostics' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/lookup', array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_lookup' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/files/(?P<id>\d+)/download', array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'download_ops_rentec_file' ), 'permission_callback' => $ops ) );
-		register_rest_route( $ns, '/ops/rentec/files/current', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'save_ops_rentec_current_file' ), 'permission_callback' => $ops ) );
-		register_rest_route( $ns, '/ops/rentec/insurance', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'save_ops_rentec_insurance' ), 'permission_callback' => $ops ) );
+		register_rest_route( $ns, '/ops/rentec/files/current', array(
+			array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_current_files' ), 'permission_callback' => $ops ),
+			array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'save_ops_rentec_current_file' ), 'permission_callback' => $ops ),
+		) );
 	}
 
 	public static function catalog_writes( $catalog ) {
@@ -1442,7 +1439,8 @@ class AJCore_RA_Rentec {
 		$catalog[] = $e( 'POST', '/ops/rentec/records/{kind}', 'Creates a Rentec record. kind: properties | tenants | leases | expenses | messages (create-only; Rentec has no update/delete).' );
 		$catalog[] = $e( 'POST', '/ops/rentec/{properties|tenants}/{id}/notes', 'Adds a note to a Rentec property or tenant.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/files/{id}/download', 'The contents of one Rentec file (account), as the file itself rather than JSON.' );
-		$catalog[] = $e( 'POST', '/ops/rentec/files/current', 'Marks a Rentec file as its tenant\'s or property\'s current lease or insurance (account, file_id, kind: lease|insurance, current: bool).' );
+		$catalog[] = $e( 'GET', '/ops/rentec/files/current', 'Every file marked as a current lease, insurance or notice: files[] with account, kind, party (renter_id:1 or property_id:1), file_id, filename, upload_date, bytes. No Rentec call.' );
+		$catalog[] = $e( 'POST', '/ops/rentec/files/current', 'Marks a Rentec file as its tenant\'s or property\'s current lease, insurance or notice (account, file_id, kind: lease|insurance|notice, current: bool).' );
 		$catalog[] = $e( 'POST', '/ops/rentec/files', 'Uploads a file to Rentec (multipart: file, optional property_id, renter_id, owner_id, vendor_id, workorder_id, transaction_id, share_owner).' );
 		$catalog[] = $e( 'GET', '/ops/rentec/counts', 'Badge counts for the Rentec sidebar (open work orders, tenants owing, leads, unread applications and messages, totals), cached.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/sync-status', 'What is stored locally per Rentec resource and how old it is, plus the steps the Sync now button walks through.' );
@@ -1901,12 +1899,13 @@ class AJCore_RA_Rentec {
 	 * Files tab rows. Rentec lists only the newest 100 files of an account (no paging), so older tenant and property
 	 * files are found by search: `$q` matches tenant names and property nicknames or addresses (a tenant also matches
 	 * through the property they rent), and each match's files are asked for by renter_id or property_id.
-	 * Every row gets `_attached_to`, e.g. "Tenant · Jane Doe", and `_current`: "Lease" and/or "Insurance" when marked.
+	 * Every row gets `_attached_to`, e.g. "Tenant · Jane Doe", and `_current`: its marks ("Lease, Insurance").
 	 * Of each tenant's late-rent demand letters only the newest is kept (`_older` counts the rest).
+	 * With `$only` (a kind), just the files marked as that kind.
 	 *
 	 * @return array|WP_Error
 	 */
-	private function rentec_files_for_ops( array $rows, $q, $key, $account ) {
+	private function rentec_files_for_ops( array $rows, $q, $key, $account, $only = '' ) {
 		$tenants    = array();
 		$properties = array();
 		$tenant_body   = $this->cached_rentec_for_ops( 'https://secure.rentecdirect.com/api/v3/tenants', $key, 600 );
@@ -1931,7 +1930,10 @@ class AJCore_RA_Rentec {
 		$all_marks = get_option( self::CURRENT_FILES_OPTION, array() );
 		$marks     = is_array( $all_marks ) ? (array) ( $all_marks[ $account ] ?? array() ) : array();
 		$marked    = array(); // file_id => file row, with the party it is marked for
-		foreach ( $marks as $files ) {
+		foreach ( $marks as $kind => $files ) {
+			if ( '' !== $only && $only !== $kind ) {
+				continue;
+			}
 			foreach ( (array) $files as $party => $file ) {
 				$marked[ absint( $file['file_id'] ?? 0 ) ] = array( $party, $file );
 			}
@@ -1982,7 +1984,7 @@ class AJCore_RA_Rentec {
 				}
 			}
 		}
-		// Newest first; a search puts the marked lease and insurance on top.
+		// Newest first; a search puts the marked files on top.
 		usort( $rows, static function ( $a, $b ) use ( $q, $marked ) {
 			if ( '' !== $q ) {
 				$first = (int) isset( $marked[ absint( $b['file_id'] ?? 0 ) ] ) <=> (int) isset( $marked[ absint( $a['file_id'] ?? 0 ) ] );
@@ -2037,11 +2039,17 @@ class AJCore_RA_Rentec {
 
 			$party   = self::rentec_file_party( $row );
 			$current = array();
-			foreach ( array( 'lease' => 'Lease', 'insurance' => 'Insurance' ) as $kind => $name ) {
+			foreach ( self::CURRENT_FILE_KINDS as $kind => $name ) {
 				if ( '' !== $party && absint( $marks[ $kind ][ $party ]['file_id'] ?? 0 ) === absint( $row['file_id'] ?? 0 ) ) {
 					$current[] = $name;
 				}
 			}
+			// Where the tenant lives (every property they are linked to), or the property itself.
+			$places = array();
+			foreach ( $renter ? (array) ( $tenants[ $renter ]['properties'] ?? array() ) : array( $properties[ $property ] ?? array() ) as $place ) {
+				$places[] = is_array( $place ) ? trim( (string) ( $place['nickname'] ?? '' ) ) ?: trim( (string) ( $place['address'] ?? '' ) ) : '';
+			}
+			$row['_property'] = sanitize_text_field( implode( ', ', array_unique( array_filter( $places ) ) ) );
 			$row['_party']   = $party;
 			$row['_current'] = implode( ', ', $current );
 		}
@@ -2095,7 +2103,28 @@ class AJCore_RA_Rentec {
 		exit;
 	}
 
-	/** Marks a file as its tenant's or property's current lease or insurance, replacing the earlier one, or clears the mark. */
+	/** Every marked current file, for all accounts (AJOps' Eviction picks up the leases and notices). */
+	public function get_ops_rentec_current_files() {
+		$files = array();
+		foreach ( (array) get_option( self::CURRENT_FILES_OPTION, array() ) as $account => $kinds ) {
+			foreach ( (array) $kinds as $kind => $parties ) {
+				foreach ( (array) $parties as $party => $file ) {
+					$files[] = array(
+						'account'     => (string) $account,
+						'kind'        => (string) $kind,
+						'party'       => (string) $party,
+						'file_id'     => absint( $file['file_id'] ?? 0 ),
+						'filename'    => (string) ( $file['filename'] ?? '' ),
+						'upload_date' => (string) ( $file['upload_date'] ?? '' ),
+						'bytes'       => absint( $file['bytes'] ?? 0 ),
+					);
+				}
+			}
+		}
+		return rest_ensure_response( array( 'files' => $files ) );
+	}
+
+	/** Marks a file as its tenant's or property's current lease, insurance or notice, replacing the earlier one, or clears the mark. */
 	public function save_ops_rentec_current_file( WP_REST_Request $request ) {
 		$selected = $this->get_rentec_account_for_ops_request( $request );
 		if ( is_wp_error( $selected ) ) {
@@ -2103,8 +2132,8 @@ class AJCore_RA_Rentec {
 		}
 		$file_id = absint( $request->get_param( 'file_id' ) );
 		$kind    = sanitize_key( (string) $request->get_param( 'kind' ) );
-		if ( ! $file_id || ! in_array( $kind, array( 'lease', 'insurance' ), true ) ) {
-			return new WP_Error( 'ajcore_rentec_current_file', __( 'A file and a kind (lease or insurance) are required.', 'ajcore-ra' ), array( 'status' => 400 ) );
+		if ( ! $file_id || ! isset( self::CURRENT_FILE_KINDS[ $kind ] ) ) {
+			return new WP_Error( 'ajcore_rentec_current_file', __( 'A file and a kind (lease, insurance or notice) are required.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
 		$file = null;
 		if ( rest_sanitize_boolean( $request->get_param( 'current' ) ) ) {
@@ -2197,12 +2226,8 @@ class AJCore_RA_Rentec {
 			return $selected;
 		}
 
-		// 'leases' backs AJOps' Insurance tab. Rentec's v3 API exposes NO insurance data of its own
-		// — there is no /insurance endpoint and no policy/carrier/coverage field on any schema
-		// (confirmed against the published OpenAPI spec) — so the closest real thing the API can
-		// give that screen is the lease roster: who currently occupies which property, and for how
-		// long. That is the list renters insurance is tracked against.
-		$allowed_resources = array( 'invoices', 'tenants', 'leads', 'vendors', 'transactions', 'work_orders', 'files', 'messages', 'leases', 'properties', 'owners', 'accounts', 'products', 'applications', 'banks' );
+		// 'insurance' is the files marked as current insurance: Rentec's v3 API has no insurance data of its own.
+		$allowed_resources = array( 'insurance', 'invoices', 'tenants', 'leads', 'vendors', 'transactions', 'work_orders', 'files', 'messages', 'leases', 'properties', 'owners', 'accounts', 'products', 'applications', 'banks' );
 		$resource          = sanitize_key( (string) $request->get_param( 'resource' ) );
 		if ( ! in_array( $resource, $allowed_resources, true ) ) {
 			$resource = 'work_orders';
@@ -2228,6 +2253,8 @@ class AJCore_RA_Rentec {
 		$this->rentec_bypass_cache = rest_sanitize_boolean( $request->get_param( 'refresh' ) );
 		if ( 'transactions' === $resource ) {
 			$body = $this->fetch_rentec_transactions_for_ops( $request, $accounts[ $account ]['key'] );
+		} elseif ( 'insurance' === $resource ) {
+			$body = array( 'data' => array() ); // filled from the marks by rentec_files_for_ops()
 		} elseif ( 'invoices' === $resource ) {
 			$body = $this->rentec_invoices_for_ops( $accounts[ $account ]['key'] );
 		} else {
@@ -2375,8 +2402,9 @@ class AJCore_RA_Rentec {
 			}
 			unset( $row );
 		}
-		if ( 'files' === $resource ) {
-			$rows = $this->rentec_files_for_ops( $rows, sanitize_text_field( (string) $request->get_param( 'q' ) ), $accounts[ $account ]['key'], (string) $account );
+		if ( 'files' === $resource || 'insurance' === $resource ) {
+			$q    = 'files' === $resource ? sanitize_text_field( (string) $request->get_param( 'q' ) ) : '';
+			$rows = $this->rentec_files_for_ops( $rows, $q, $accounts[ $account ]['key'], (string) $account, 'insurance' === $resource ? 'insurance' : '' );
 			if ( is_wp_error( $rows ) ) {
 				return $rows;
 			}
@@ -2415,8 +2443,6 @@ class AJCore_RA_Rentec {
 			}
 
 			$today     = current_time( 'Y-m-d' );
-			$insurance = (array) ( get_option( self::INSURANCE_OPTION, array() )[ (string) $account ] ?? array() );
-			$ins_files = (array) ( get_option( self::CURRENT_FILES_OPTION, array() )[ (string) $account ]['insurance'] ?? array() );
 			foreach ( $rows as &$row ) {
 				$tenant   = $tenants[ absint( $row['renter_id'] ?? 0 ) ] ?? array();
 				$property = $properties[ absint( $row['property_id'] ?? 0 ) ] ?? array();
@@ -2434,11 +2460,6 @@ class AJCore_RA_Rentec {
 				// A lease with no end date is open-ended, not expired.
 				$lease_end          = substr( (string) ( $row['lease_end'] ?? '' ), 0, 10 );
 				$row['_lease_state'] = '' === $lease_end ? 'Open-ended' : ( $lease_end < $today ? 'Expired' : 'Active' );
-				$row                 = array_merge( $row, $this->rentec_insurance_fields( $insurance[ absint( $row['renter_id'] ?? 0 ) ] ?? array(), $today ) );
-				// No policy typed in, but their insurance file is marked current on Files & Leases.
-				if ( 'None' === $row['_ins_status'] && isset( $ins_files[ 'renter_id:' . absint( $row['renter_id'] ?? 0 ) ] ) ) {
-					$row['_ins_status'] = 'On file';
-				}
 			}
 			unset( $row );
 		}
@@ -2449,7 +2470,7 @@ class AJCore_RA_Rentec {
 		// Rentec cannot page its lists, so the full list is fetched once (and cached) and paged here.
 		$per_page = min( 200, absint( $request->get_param( 'per_page' ) ) );
 		$page_no  = max( 1, absint( $request->get_param( 'page' ) ) );
-		if ( 'messages' === $resource || 'files' === $resource ) {
+		if ( in_array( $resource, array( 'messages', 'files', 'insurance' ), true ) ) {
 			$total = count( $rows );
 		}
 
@@ -2842,56 +2863,6 @@ class AJCore_RA_Rentec {
 		$summary['records']     = count( $rows );
 		$summary['unpaid_bank'] = ! empty( $holding );
 		return array( 'summary' => $summary, 'data' => $rows, '_filter' => $filter ? array_merge( $filter, $dates ) : array_merge( array( 'all' => 1 ), $dates ) );
-	}
-
-	/** A stored policy as lease-row fields, with its status as of `$today` (expiring = within 30 days). */
-	private function rentec_insurance_fields( array $policy, $today ) {
-		$expires = (string) ( $policy['expires'] ?? '' );
-		$has     = '' !== trim( implode( '', array_map( 'strval', array( $policy['carrier'] ?? '', $policy['policy'] ?? '', $expires ) ) ) );
-		$status  = ! $has ? 'None' : ( '' === $expires ? 'On file' : ( $expires < $today ? 'Expired'
-			: ( $expires <= gmdate( 'Y-m-d', strtotime( $today . ' +30 days' ) ) ? 'Expiring' : 'Active' ) ) );
-		return array(
-			'_ins_status'    => $status,
-			'_ins_carrier'   => (string) ( $policy['carrier'] ?? '' ),
-			'_ins_policy'    => (string) ( $policy['policy'] ?? '' ),
-			'_ins_liability' => (string) ( $policy['liability'] ?? '' ),
-			'_ins_expires'   => $expires,
-			'_ins_notes'     => (string) ( $policy['notes'] ?? '' ),
-		);
-	}
-
-	/** Saves one tenant's renters insurance policy; all fields empty removes it. */
-	public function save_ops_rentec_insurance( WP_REST_Request $request ) {
-		$selected = $this->get_rentec_account_for_ops_request( $request );
-		if ( is_wp_error( $selected ) ) {
-			return $selected;
-		}
-		$renter_id = absint( $request->get_param( 'renter_id' ) );
-		if ( ! $renter_id ) {
-			return new WP_Error( 'ajcore_rentec_insurance_tenant', __( 'A tenant is required.', 'ajcore-ra' ), array( 'status' => 400 ) );
-		}
-		$expires = sanitize_text_field( (string) $request->get_param( 'expires' ) );
-		if ( '' !== $expires && ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $expires ) ) {
-			return new WP_Error( 'ajcore_rentec_insurance_date', __( 'Enter the expiry date as YYYY-MM-DD.', 'ajcore-ra' ), array( 'status' => 400 ) );
-		}
-		$policy = array(
-			'carrier'   => sanitize_text_field( (string) $request->get_param( 'carrier' ) ),
-			'policy'    => sanitize_text_field( (string) $request->get_param( 'policy' ) ),
-			'liability' => sanitize_text_field( (string) $request->get_param( 'liability' ) ),
-			'expires'   => $expires,
-			'notes'     => sanitize_textarea_field( (string) $request->get_param( 'notes' ) ),
-		);
-		$all     = get_option( self::INSURANCE_OPTION, array() );
-		$all     = is_array( $all ) ? $all : array();
-		$account = (string) $selected['id'];
-		if ( '' === implode( '', $policy ) ) {
-			unset( $all[ $account ][ $renter_id ] );
-		} else {
-			$user                           = wp_get_current_user();
-			$all[ $account ][ $renter_id ] = $policy + array( 'updated' => current_time( 'mysql' ), 'updated_by' => $user ? $user->display_name : '' );
-		}
-		update_option( self::INSURANCE_OPTION, $all, false );
-		return rest_ensure_response( array( 'success' => true, 'fields' => $this->rentec_insurance_fields( $all[ $account ][ $renter_id ] ?? array(), current_time( 'Y-m-d' ) ) ) );
 	}
 
 	public function get_ops_rentec_tenant( WP_REST_Request $request ) {

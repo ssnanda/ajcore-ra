@@ -64,11 +64,10 @@ class AJCore_RA_Rentec_Screens {
 			array( 'key' => 'owners', 'label' => __( 'Owners', 'ajcore-ra' ), 'fetch' => 'owners',
 				'columns' => array( 'owner_id' => 'ID', 'f_name' => 'First Name', 'l_name' => 'Last Name', 'company' => 'Company', 'email' => 'Email', 'phone' => 'Phone', 'city' => 'City', 'state' => 'State' ),
 				'badge' => array( 'key' => 'owners', 'title' => 'Owners' ) ),
-			array( 'key' => 'insurance', 'label' => __( 'Insurance', 'ajcore-ra' ), 'fetch' => 'leases',
-				'columns' => array( '_tenant_name' => 'Tenant', '_address' => 'Property', 'lease_end' => 'Lease End', '_lease_state' => 'Lease', '_ins_status' => 'Insurance', '_ins_carrier' => 'Carrier', '_ins_policy' => 'Policy #', '_ins_expires' => 'Expires', '_tenant_phone' => 'Phone' ),
-				'create' => 'leases',
-				// Rentec's API has no insurance data; policies are stored in AJCore-RA (AJCore_RA_Rentec::INSURANCE_OPTION).
-				'hint' => 'Policies are kept in AJCore (Rentec has none). Click a tenant to edit.' ),
+			array( 'key' => 'insurance', 'label' => __( 'Insurance', 'ajcore-ra' ), 'fetch' => 'insurance',
+				// Files marked as current insurance on Files & Leases (AJCore_RA_Rentec::CURRENT_FILES_OPTION).
+				'columns' => array( '_attached_to' => 'Insured', '_property' => 'Property', 'filename' => 'File', 'upload_date' => 'Uploaded', '_current' => 'Current' ),
+				'create' => 'leases' ),
 			array( 'key' => 'files', 'label' => __( 'Files & Leases', 'ajcore-ra' ), 'fetch' => 'files',
 				'columns' => array( 'file_id' => 'ID', 'filename' => 'Filename', 'upload_date' => 'Uploaded', 'bytes' => 'Size', '_attached_to' => 'Attached to', '_current' => 'Current' ),
 				'create' => 'files' ),
