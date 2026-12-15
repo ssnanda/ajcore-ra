@@ -69,8 +69,8 @@ class AJCore_RA_Rentec_Screens {
 				'create' => 'leases',
 				// Rentec's API has no insurance data; policies are stored in AJCore-RA (AJCore_RA_Rentec::INSURANCE_OPTION).
 				'hint' => 'Policies are kept in AJCore (Rentec has none). Click a tenant to edit.' ),
-			array( 'key' => 'files', 'label' => __( 'Files', 'ajcore-ra' ), 'fetch' => 'files',
-				'columns' => array( 'file_id' => 'ID', 'filename' => 'Filename', 'upload_date' => 'Uploaded', 'bytes' => 'Size', '_attached_to' => 'Attached to' ),
+			array( 'key' => 'files', 'label' => __( 'Files & Leases', 'ajcore-ra' ), 'fetch' => 'files',
+				'columns' => array( 'file_id' => 'ID', 'filename' => 'Filename', 'upload_date' => 'Uploaded', 'bytes' => 'Size', '_attached_to' => 'Attached to', '_current' => 'Current' ),
 				'create' => 'files' ),
 			array( 'key' => 'messages', 'label' => __( 'Messages', 'ajcore-ra' ), 'fetch' => 'messages',
 				'columns' => array( 'email_time' => 'Date', '_direction' => 'Direction', '_party_type' => 'Type', '_party' => 'With', 'subject' => 'Subject', '_preview' => 'Message', 'status' => 'Status' ),
