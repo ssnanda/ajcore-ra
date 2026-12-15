@@ -2627,6 +2627,22 @@ class AJCore_RA_Rentec {
 				$errors++;
 				continue;
 			}
+			// A full first page means more history: fetch the rest one page at a time (rare, long tenancies).
+			$incomplete = false;
+			for ( $page = 2, $last = $outcome['entries']; count( $last ) >= 300 && $page <= 10; $page++ ) {
+				$more = $this->request_rentec_for_ops( $this->rentec_full_ledger_url( $renter_id, $page ), $api_key );
+				if ( is_wp_error( $more ) || ! is_array( $more['data'] ?? null ) ) {
+					$incomplete = true;
+					break;
+				}
+				$last               = $more['data'];
+				$outcome['entries'] = array_merge( $outcome['entries'], $last );
+			}
+			if ( $incomplete ) {
+				// A partial ledger would understate the balance; check this tenant again in the next batch.
+				$retryable[] = $renter_id;
+				continue;
+			}
 			$dated = array();
 			foreach ( $outcome['entries'] as $entry ) {
 				$ts = isset( $entry['transaction_time'] ) ? strtotime( (string) $entry['transaction_time'] ) : false;
@@ -2673,7 +2689,7 @@ class AJCore_RA_Rentec {
 	}
 
 	/**
-	 * Category IDs of the income accounts that hold rent ("Rent", "Rental Income", "Prorated Rent"), as keys;
+	 * Category IDs of the accounts that hold rent ("Rent", "Rental Income", "Prorated Rent"), as keys;
 	 * null when the chart of accounts is unavailable. Rentec's API has no rent flag, so this goes by account name.
 	 */
 	private function rentec_rent_category_ids( $api_key ) {
@@ -2684,7 +2700,8 @@ class AJCore_RA_Rentec {
 		$ids = array();
 		foreach ( (array) ( $accounts['data'] ?? array() ) as $account ) {
 			$name = (string) ( is_array( $account ) ? ( $account['name'] ?? '' ) : '' );
-			if ( 'I' === ( $account['type'] ?? '' ) && preg_match( '/\brent/i', $name ) && ! preg_match( '/late|fee|deposit|pet|parking|util|damage|applic/i', $name ) ) {
+			// Any account type: tenant charges post to accounts such as "120 Rent" and "130 Late Fee" (seen in Rentec 2026-12-14).
+			if ( preg_match( '/\brent/i', $name ) && ! preg_match( '/late|fee|deposit|pet|parking|util|damage|applic/i', $name ) ) {
 				$ids[ (string) ( $account['category_id'] ?? '' ) ] = true;
 			}
 		}
@@ -2692,17 +2709,30 @@ class AJCore_RA_Rentec {
 	}
 
 	/**
+	 * A tenant's whole ledger, one 300-row page at a time. Without dates Rentec returns only the last 12 months, which
+	 * left out older unpaid charges (7212 Michaels Landing showed $2,059 owed against $5,569 in Rentec, 2026-12-14).
+	 * The end date runs a year ahead so time zones never cut today; future rows are dropped by the caller.
+	 */
+	private function rentec_full_ledger_url( $renter_id, $page ) {
+		return 'https://secure.rentecdirect.com/api/v3/transactions?' . http_build_query( array(
+			'page'       => $page,
+			'renter_id'  => $renter_id,
+			'start_date' => '2000-01-01',
+			'end_date'   => gmdate( 'Y-m-d', strtotime( '+1 year' ) ),
+		) );
+	}
+
+	/**
 	 * Fetches page 1 of each tenant's transaction ledger concurrently via curl_multi (a sequential
-	 * loop would take ~0.5s per tenant). Tenants with more than one page of history (300+
-	 * transactions, ~12+ years of monthly activity) only get their first page counted — acceptable
-	 * for the near-term "is this actually overdue" question. Returns each renter_id's HTTP status
+	 * loop would take ~0.5s per tenant). The caller fetches any further pages (300+ transactions)
+	 * one at a time. Returns each renter_id's HTTP status
 	 * alongside its entries so the caller can tell "rate limited, retry" apart from "really failed".
 	 */
 	private function fetch_rentec_tenant_transactions_concurrent( array $renter_ids, $api_key ) {
 		$multi   = curl_multi_init();
 		$handles = array();
 		foreach ( $renter_ids as $renter_id ) {
-			$url = 'https://secure.rentecdirect.com/api/v3/transactions?' . http_build_query( array( 'page' => 1, 'renter_id' => $renter_id ) );
+			$url = $this->rentec_full_ledger_url( $renter_id, 1 );
 			$ch  = curl_init( $url );
 			curl_setopt_array(
 				$ch,
