@@ -50,7 +50,7 @@ class AJCore_RA_Rentec_Screens {
 				'columns' => array( 'property_id' => 'ID', 'nickname' => 'Nickname', '_address' => 'Address', 'ptype' => 'Type', 'monthly_rent' => 'Rent', 'security_dep' => 'Deposit', 'owner_id' => 'Owner ID' ),
 				'badge' => array( 'key' => 'properties', 'title' => 'Vacant units' ), 'create' => 'properties' ),
 			array( 'key' => 'tenants', 'label' => __( 'Tenants', 'ajcore-ra' ), 'fetch' => 'tenants',
-				'columns' => array( 'renter_id' => 'ID', 'f_name' => 'First Name', 'l_name' => 'Last Name', 'company' => 'Company', 'email' => 'Email', 'phone' => 'Phone', '_property_label' => 'Property', '_amount_owed' => 'Amount Owed' ),
+				'columns' => array( 'renter_id' => 'ID', 'f_name' => 'First Name', 'l_name' => 'Last Name', 'company' => 'Company', 'email' => 'Email', 'phone' => 'Phone', '_property_label' => 'Property', '_rent_owed' => 'Rent Overdue', '_amount_owed' => 'Total Owed', '_last_notice' => 'Last Notice' ),
 				'badge' => array( 'key' => 'tenants', 'title' => 'Tenants owing money' ), 'create' => 'tenants', 'filter' => 'tenants', 'detail' => 'tenant' ),
 			array( 'key' => 'leads', 'label' => __( 'Leads', 'ajcore-ra' ), 'fetch' => 'leads',
 				'columns' => array( 'prospect_id' => 'ID', 'f_name' => 'First Name', 'l_name' => 'Last Name', 'email' => 'Email', 'phone' => 'Phone', 'move_in' => 'Move In', 'search_city' => 'Search City' ),

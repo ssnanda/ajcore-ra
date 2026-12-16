@@ -1325,6 +1325,61 @@ class AJCore_RA_Rentec {
 		return $flattened;
 	}
 
+	/**
+	 * Tenants tab: `_group` (the building or program the tenant's unit is under: UPOS, UPOS_VO, SCPB…, else Residential or
+	 * Other; "No property" = moved out), `_premises` (full address for the late rent notice) and `_last_notice` (date).
+	 */
+	private function label_rentec_tenants_for_ops( array $rows, $api_key, $account ) {
+		$key   = static function ( $name ) {
+			return preg_replace( '/[^a-z0-9]/', '', strtolower( (string) $name ) );
+		};
+		$named = array();
+		foreach ( array_merge( (array) apply_filters( 'ajcore_ra_rentec_picker_groups', self::RENTEC_PICKER_GROUPS ), (array) apply_filters( 'ajcore_ra_rentec_picker_hidden', self::RENTEC_PICKER_HIDDEN ) ) as $name ) {
+			$named[ $key( $name ) ] = (string) $name;
+		}
+		$body  = $this->cached_rentec_for_ops( add_query_arg( 'include_subunits', 'true', 'https://secure.rentecdirect.com/api/v3/properties' ), $api_key, 600 );
+		$units = array();
+		foreach ( is_wp_error( $body ) ? array() : $this->flatten_rentec_properties_for_ops( $body['data'] ?? array() ) as $unit ) {
+			$units[ absint( $unit['property_id'] ?? 0 ) ] = $unit;
+		}
+		$notices = AJCore_RA_Late_Notice::last_sent( $account );
+		foreach ( $rows as &$row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$group = 'No property';
+			$place = '';
+			foreach ( (array) ( $row['properties'] ?? array() ) as $rented ) {
+				$id = is_array( $rented ) ? absint( $rented['property_id'] ?? 0 ) : 0;
+				if ( ! isset( $units[ $id ] ) ) {
+					$group = 'Other';
+					continue;
+				}
+				$unit  = $units[ $id ];
+				$group = 'Residential';
+				for ( $up = $id, $depth = 0; $up && isset( $units[ $up ] ) && $depth < 10; $up = absint( $units[ $up ]['sub_of'] ?? 0 ), $depth++ ) {
+					$name = $key( $units[ $up ]['nickname'] ?? '' );
+					if ( isset( $named[ $name ] ) ) {
+						$group = $named[ $name ];
+						break;
+					}
+					if ( 'commercial' === strtolower( trim( (string) ( $units[ $up ]['ptype'] ?? '' ) ) ) ) {
+						$group = 'Other';
+					}
+				}
+				$place = implode( ', ', array_filter( array_map( static function ( $field ) use ( $unit ) {
+					return trim( (string) ( $unit[ $field ] ?? '' ), " ,\t\n" );
+				}, array( 'address', 'address2', 'city', 'state', 'zip' ) ) ) );
+				break;
+			}
+			$row['_group']       = sanitize_text_field( $group );
+			$row['_premises']    = sanitize_text_field( $place );
+			$row['_last_notice'] = $notices[ absint( $row['renter_id'] ?? 0 ) ] ?? '';
+		}
+		unset( $row );
+		return $rows;
+	}
+
 	/** Vacant units: not archived, not a building with units under it, and no renter without a past move-out. */
 	private function count_vacant_rentec_units( $properties ) {
 		$parents = array();
@@ -2416,6 +2471,9 @@ class AJCore_RA_Rentec {
 				$row['_address'] = implode( ', ', array_filter( array_map( 'strval', array( $row['address'] ?? '', $city ) ) ) );
 			}
 			unset( $row );
+		}
+		if ( 'tenants' === $resource ) {
+			$rows = $this->label_rentec_tenants_for_ops( $rows, $accounts[ $account ]['key'], (string) $account );
 		}
 		if ( 'messages' === $resource ) {
 			$rows = $this->label_rentec_messages_for_ops( $rows, $accounts[ $account ]['key'] );

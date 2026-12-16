@@ -113,6 +113,11 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 42. [x] AJOps customer → **Onboard Virtual Office** (shown for Virtual Office customers; RA Authorization is hidden unless they also have Registered Agent): emails a private link on the customer's own site for photo ID, proof of address and USPS Form 1583, signed at the office or notarized (2026-12-16, untested).
 43. [x] Uploads go to the customer's Files on the Master and are linked on the Mailbox / VO Profile; Form 1583 moves to Sent, then Received. Staff set Notarized / complete (2026-12-16, untested).
 
+## Tenants: overdue rent
+
+44. [x] AJOps Tenants: group chips (Residential, UPOS, UPOS_VO, SCPB…), Overdue rent / Any balance / All tenants, checkboxes, Rent Overdue and Last Notice columns. Ledgers are read only on a click, for the chosen group (2026-12-16, untested).
+45. [x] Send Late Rent Notice: reviewed per household, Demand for Possession PDF from sandip@intlord.com, Cc dyuti@intlord.com; the balance is read again before sending. Sent by hand for now (2026-12-16, untested).
+
 ## Notes
 
 - Rentec: create-only API (no update/delete except sticky notes). AJOps Rentec screens, forms and file upload exist; test with live keys. Property/tenant note screens not built.
