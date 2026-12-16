@@ -128,12 +128,13 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 
 ## Tenants and Eviction linked
 
-51. [x] One case list for both AJOps screens: Status column and Update status on Tenants, new status Giving time with a decide-by date (2026-12-16, untested). wp-admin's Tenants tab does not show case status: the list is kept encrypted in AJOps.
+51. [x] One case list for both AJOps screens: Status column and Update status on Tenants, new status Giving time with a decide-by date (2026-12-16, untested). The list is kept encrypted in AJOps; wp-admin gets only dates and stages (item 54).
 52. [x] Same dashboard numbers on both, per household; residential counts as behind from $400 (2026-12-16, untested).
 
 ## Two companies on one customer
 
 53. [x] Business name "A LLC && B LLC": Compliance keeps one record and one annual report per company; a single "&" stays part of the name (2026-12-16, untested).
+54. [x] Tenants: one line per household (same lease, or same residential property) with everyone in it and the balance once; wp-admin's Tenants tab matches AJOps: dashboard numbers, Status, column filters, header. AJOps sends case dates and stages to POST /ops/rentec/cases; statuses are still set in AJOps (2026-12-16, untested).
 
 ## Notes
 

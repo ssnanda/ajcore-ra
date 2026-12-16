@@ -620,6 +620,7 @@ class AJCore_RA_Suite_Sync {
 					'customer_name' => sanitize_text_field( '' !== $person ? $person : (string) ( $t['company'] ?? '' ) ),
 					'account'       => (string) $account,
 					'renter_id'     => $renter,
+					'property_id'   => $pid,
 					'suite'         => $units[ $account ][ $pid ]['label'],
 					'address'       => $units[ $account ][ $pid ]['address'],
 					'move_in'       => $date( $l['move_in'] ?? '' ),
@@ -647,9 +648,33 @@ class AJCore_RA_Suite_Sync {
 		return $n;
 	}
 
+	/**
+	 * Adds account, renter_id and property_id to tracked suite leases (service id "rentec_lease_<account>_<lease id>"), so
+	 * AJOps can open the lease in Rentec. A lease no longer in the synced list keeps its row, without them.
+	 */
+	private static function with_rentec_ids( array $leases ) {
+		$accounts = $leases ? AJCore_RA_Rentec::rows_for_sync( 'leases' ) : array();
+		if ( is_wp_error( $accounts ) ) {
+			return $leases;
+		}
+		$by_id = array();
+		foreach ( $accounts as $account => $data ) {
+			foreach ( $data['rows'] as $l ) {
+				if ( is_array( $l ) && ! empty( $l['lease_id'] ) ) {
+					$by_id[ 'rentec_lease_' . $account . '_' . absint( $l['lease_id'] ) ] = array( 'account' => (string) $account, 'renter_id' => absint( $l['renter_id'] ?? 0 ), 'property_id' => absint( $l['property_id'] ?? 0 ) );
+				}
+			}
+		}
+		foreach ( $leases as &$lease ) {
+			$lease += $by_id[ $lease['service_id'] ] ?? array();
+		}
+		unset( $lease );
+		return $leases;
+	}
+
 	/** Suite leases; with residential=1 also the residential ones, soonest end first (no end date last). */
 	public static function rest_leases( WP_REST_Request $request ) {
-		$leases = self::leases();
+		$leases = self::with_rentec_ids( self::leases() );
 		if ( ! rest_sanitize_boolean( $request->get_param( 'residential' ) ) ) {
 			return rest_ensure_response( array( 'leases' => $leases ) );
 		}
@@ -659,7 +684,7 @@ class AJCore_RA_Suite_Sync {
 		usort( $leases, static function ( $a, $b ) {
 			return ( $a['days_left'] ?? PHP_INT_MAX ) <=> ( $b['days_left'] ?? PHP_INT_MAX );
 		} );
-		return rest_ensure_response( array( 'leases' => $leases, 'residential_error' => $error ) );
+		return rest_ensure_response( array( 'leases' => $leases, 'residential_error' => $error, 'rentec_web' => (object) AJCore_RA_Rentec::web_bases() ) );
 	}
 
 	/** AJOps menu number: suite and residential leases ending within 90 days (or already past their end). */

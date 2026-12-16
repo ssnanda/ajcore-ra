@@ -28,6 +28,8 @@ class AJCore_RA_Rentec {
 	const SHARED_ROW = 'ajcore_rentec_settings';
 	const TAB        = 'rentec';
 	const LOG_OPTION = 'ajcore_ra_rentec_log';
+	/** Where each eviction case stands, sent by AJOps (which keeps the encrypted list): tenant key => date and stage only. */
+	const CASES_OPTION = 'ajcore_ra_rentec_cases';
 
 	/** @var self|null */
 	private static $instance = null;
@@ -639,6 +641,13 @@ class AJCore_RA_Rentec {
 	private static function rentec_web_base( $number ) {
 		$number = preg_replace( '/\D+/', '', (string) $number );
 		return 'https://secure.rentecdirect.com/' . ( '' !== $number ? 'u/' . $number . '/' : '' ) . 'owners/';
+	}
+
+	/** rentec_web_base per account id, for features that only store the account id (Leases). @return array<string,string> */
+	public static function web_bases() {
+		return array_map( static function ( $account ) {
+			return (string) $account['web'];
+		}, self::instance()->get_rentec_accounts_for_ops() );
 	}
 
 	/** rentec_web_base of the account an API key belongs to. */
@@ -1340,6 +1349,7 @@ class AJCore_RA_Rentec {
 	 *  _group        the building or program of that unit (UPOS, UPOS_VO, SCPB…), else Residential or Other
 	 *  _place        street and unit ("304 Ardale Dr. Unit 1A"); Rentec's own name for such a unit is just "1A"
 	 *  _premises     the same with city, state and ZIP, for the late rent notice
+	 *  _property_id  that unit, so people living at one residential property are listed together
 	 *  _last_notice  date of the last late rent notice
 	 *  _rentec_url   Rentec's page for the tenant
 	 */
@@ -1394,6 +1404,7 @@ class AJCore_RA_Rentec {
 			}
 			$place = '' !== $line['address'] ? implode( ', ', array_filter( array( $line['address'], $line['address2'] ) ) ) : $code;
 
+			$row['_property_id'] = $id;
 			$row['_active']      = $current && empty( $row['archived'] );
 			$row['_group']       = sanitize_text_field( $group );
 			$row['_place']       = sanitize_text_field( $place );
@@ -1503,6 +1514,10 @@ class AJCore_RA_Rentec {
 		register_rest_route( $ns, '/ops/rentec/sync-status', array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_sync_status' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/sync', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'run_ops_rentec_sync' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/schema', array( 'methods' => WP_REST_Server::READABLE, 'callback' => function () { return rest_ensure_response( AJCore_RA_Rentec_Screens::definition() ); }, 'permission_callback' => $ops ) );
+		register_rest_route( $ns, '/ops/rentec/cases', array(
+			array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_cases' ), 'permission_callback' => $ops ),
+			array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'save_ops_rentec_cases' ), 'permission_callback' => $ops ),
+		) );
 		register_rest_route( $ns, '/ops/rentec/diagnostics', array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_diagnostics' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/lookup', array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_lookup' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/files/(?P<id>\d+)/download', array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'download_ops_rentec_file' ), 'permission_callback' => $ops ) );
@@ -1510,6 +1525,42 @@ class AJCore_RA_Rentec {
 			array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_current_files' ), 'permission_callback' => $ops ),
 			array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'save_ops_rentec_current_file' ), 'permission_callback' => $ops ),
 		) );
+	}
+
+	/** Null until AJOps has sent the list once. */
+	public function get_ops_rentec_cases() {
+		$cases = get_option( self::CASES_OPTION, null );
+		return rest_ensure_response( array( 'cases' => is_array( $cases ) ? (object) $cases : null ) );
+	}
+
+	/** Replaces the whole list. Keeps only the known fields, so nothing private can be stored here. */
+	public function save_ops_rentec_cases( WP_REST_Request $request ) {
+		$given = $request->get_param( 'cases' );
+		if ( ! is_array( $given ) || count( $given ) > 5000 ) {
+			return new WP_Error( 'ajcore_ra_cases_invalid', __( 'Invalid case list.', 'ajcore-ra' ), array( 'status' => 400 ) );
+		}
+		$is_date = static function ( $value ) {
+			return is_string( $value ) && preg_match( '/^(\d{4}-\d\d-\d\d|new-filing)$/D', $value );
+		};
+		$cases = array();
+		foreach ( $given as $key => $case ) {
+			if ( ! preg_match( '/^\w+:\d+$/D', (string) $key ) || ! is_array( $case ) || ! $is_date( $case['date'] ?? null ) ) {
+				continue;
+			}
+			$clean = array( 'date' => $case['date'] );
+			$stage = is_array( $case['stage'] ?? null ) ? $case['stage'] : array();
+			if ( in_array( $stage['status'] ?? '', array( 'continued', 'judgment', 'writ', 'hold', 'dismissed', 'closed' ), true ) ) {
+				$clean['stage'] = array( 'status' => $stage['status'] );
+				foreach ( array( 'from', 'judged' ) as $field ) {
+					if ( $is_date( $stage[ $field ] ?? null ) ) {
+						$clean['stage'][ $field ] = $stage[ $field ];
+					}
+				}
+			}
+			$cases[ (string) $key ] = $clean;
+		}
+		update_option( self::CASES_OPTION, $cases, false );
+		return rest_ensure_response( array( 'saved' => count( $cases ) ) );
 	}
 
 	public static function catalog_writes( $catalog ) {
@@ -1526,6 +1577,8 @@ class AJCore_RA_Rentec {
 		$catalog[] = $e( 'GET', '/ops/rentec/sync-status', 'What is stored locally per Rentec resource and how old it is, plus the steps the Sync now button walks through.' );
 		$catalog[] = $e( 'POST', '/ops/rentec/sync', 'Re-fetches one Rentec resource (account, resource) into the local copy. The background job does the same every 10 minutes.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/schema', 'The shared Rentec screen definition (resources, columns, badges, create forms) used by the WP-admin workspace and AJOps.' );
+		$catalog[] = $e( 'GET', '/ops/rentec/cases', 'Where each eviction case stands (tenant key => date and stage), as last sent by AJOps; null before the first time.' );
+		$catalog[] = $e( 'POST', '/ops/rentec/cases', 'Replaces that list. Sent by AJOps when a case changes; holds no names, notes, SSNs or birth dates.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/diagnostics', 'Raw Rentec rows with every field (resource, account, limit<=5): unmodified list rows, the first record fetched individually, and a field list. Bypasses the cache; 1-2 Rentec calls.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/lookup', 'Finds a tenant, owner, vendor or prospect by exact name, email or phone (type, q) for the message recipient picker.' );
 		return $catalog;
@@ -4042,11 +4095,21 @@ class AJCore_RA_Rentec {
 			.ajra-tab.is-active{background:#2271b1;border-color:#2271b1;color:#fff}
 			.ajra-badge{display:inline-block;margin-left:6px;background:#dcdcde;color:#1d2327;border-radius:10px;padding:0 7px;font-size:11px;font-weight:600}
 			.ajra-tab.is-active .ajra-badge{background:rgba(255,255,255,.28);color:#fff}
+			.ajra-card{margin:0 0 10px;padding:8px 12px;background:#fff;border:1px solid #dcdcde;border-radius:10px}
+			.ajra-top,.ajra-left,.ajra-side,.ajra-side>div,.ajra-line{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+			.ajra-side{margin-left:auto;flex-direction:column;align-items:flex-end;gap:4px}.ajra-side>div{justify-content:flex-end}
+			.ajra-tenants{margin-top:8px;padding-top:8px;border-top:1px solid #f0f0f1}.ajra-line{margin-top:8px}
+			.ajra-tiles{display:flex;flex-wrap:wrap;gap:8px}
+			.ajra-tile{flex:1 1 104px;display:flex;flex-direction:column;align-items:flex-start;padding:6px 12px;border:1px solid #dcdcde;border-radius:8px;background:#fff;cursor:pointer;text-align:left;font-size:12px;color:#646970}
+			.ajra-tile:hover{background:#f6f7f7}.ajra-tile strong{font-size:18px;line-height:1.3;color:#1d2327}.ajra-tile strong.ajra-bad{color:#b32d2e}
+			.ajra-tile.is-active{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1;background:#f0f6fc}
+			.ajra-scroll{overflow-x:auto}
+			.ajra-table .ajra-colf th{padding-top:0}.ajra-colf input{width:100%;min-width:64px;min-height:24px;padding:0 6px;font-size:12px;font-weight:400}
+			.ajra-m{height:20px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+			.ajra-tenant-rows td,.ajra-tenant-rows th{vertical-align:middle!important}
+			.ajra-due{margin-right:6px;padding:1px 6px;border-radius:4px;background:#fcf0c3;color:#8a6d00;font-weight:600}
 			.ajra-filters{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 12px;padding:8px 12px;background:#f6f7f7;border:1px solid #dcdcde;border-radius:6px}
 			.ajra-label{font-weight:600}
-			.ajra-head{display:flex;gap:10px;align-items:center;margin:8px 0}
-			.ajra-head h2{margin:0}
-			.ajra-head .button-primary{margin-left:auto}
 			.ajra-table th{cursor:pointer;white-space:nowrap}
 			.ajra-table td{max-width:320px;vertical-align:top}
 			.ajra-click{cursor:pointer}
@@ -4073,7 +4136,7 @@ class AJCore_RA_Rentec {
 			.ajra-dl dd{margin:2px 0 0;word-break:break-word}
 			.ajra-note{border-left:3px solid #dcdcde;padding:2px 10px;margin:6px 0}
 			.ajra-file{display:flex;justify-content:space-between;align-items:center;border:1px solid #dcdcde;border-radius:6px;padding:6px 10px;margin:4px 0}
-			.ajra-right{margin-left:auto}.ajra-break{flex-basis:100%;height:0}.ajra-bad{color:#b32d2e}.ajra-ok{color:#007017}
+			.ajra-right{margin-left:auto}.ajra-bad{color:#b32d2e}.ajra-ok{color:#007017}
 			#ajra-search{width:260px;max-width:100%}
 			.ajra-notices{width:min(920px,calc(100vw - 32px))}
 			.ajra-notice{border-top:1px solid #dcdcde;margin-top:12px;padding-top:12px}
@@ -4086,7 +4149,7 @@ class AJCore_RA_Rentec {
 			@media (max-width:700px){.ajra-grid{grid-template-columns:1fr}}
 		</style>
 		<div id="ajra-rentec-app"><p><?php esc_html_e( 'Loading…', 'ajcore-ra' ); ?></p></div>
-		<script>window.AJRA_RENTEC = <?php echo wp_json_encode( array( 'base' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/rentec' ), 'nonce' => wp_create_nonce( 'wp_rest' ) ) ); ?>;</script>
+		<script>window.AJRA_RENTEC = <?php echo wp_json_encode( array( 'base' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/rentec' ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'ops' => untrailingslashit( (string) apply_filters( 'ajcore_ops_url', get_option( 'ajcore_ops_url', 'https://ops.ncllcagents.com' ) ) ) ) ); ?>;</script>
 		<script src="<?php echo esc_url( plugin_dir_url( dirname( __DIR__ ) . '/ajcore-ra.php' ) . 'assets/rentec-workspace.js?ver=' . (int) @filemtime( $file ) ); ?>"></script>
 		<?php
 	}
