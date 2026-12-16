@@ -12,6 +12,9 @@ if ( ! defined( 'WPINC' ) ) {
 
 class AJCore_RA_Pipeline_Rules {
 
+	/** Subjects of NC Secretary of State mail that belongs in Filings (any one of them). */
+	const SUBJECTS = array( 'Congratulations', 'Secretary of State Document Filed' );
+
 	public static function init() {
 		add_filter( 'ajcore_pipeline_pdf_is_document', array( __CLASS__, 'pdf_is_document' ), 10, 2 );
 		add_filter( 'ajcore_pipeline_suggest_filename', array( __CLASS__, 'suggest_filename' ), 10, 3 );
@@ -27,8 +30,8 @@ class AJCore_RA_Pipeline_Rules {
 	 * WHICH EMAILS ENTER THE PIPELINE for ncllcagents.com: edit the lists below to change it. Each filled list narrows the
 	 * result ('match' => 'all'); a list matches if any one of its words appears (subject, or sender name/address).
 	 *  - Zoho: the original NC Secretary of State approval emails ("Congratulations! Your New Business Formation Document...")
-	 *    from sosnc.gov.
-	 *  - Gmail: the same email forwarded from Zoho; the forward comes from our own address, so only the subject is checked.
+	 *    and the filing notices ("NC Secretary of State Document Filed: ARTICLES OF AMENDMENT for {name}"), from sosnc.gov.
+	 *  - Gmail: the same emails forwarded from Zoho; the forward comes from our own address, so only the subject is checked.
 	 * Return null instead to fall back to the filter saved in AJCore's settings (blank = every message).
 	 */
 	public static function mailbox_filter( $filter, $source ) {
@@ -36,9 +39,9 @@ class AJCore_RA_Pipeline_Rules {
 			return $filter;
 		}
 		if ( 'zoho' === $source ) {
-			return array( 'subject' => array( 'Congratulations' ), 'sender' => array( 'sosnc.gov' ), 'any' => array(), 'advanced' => '', 'match' => 'all' );
+			return array( 'subject' => self::SUBJECTS, 'sender' => array( 'sosnc.gov' ), 'any' => array(), 'advanced' => '', 'match' => 'all' );
 		}
-		return array( 'subject' => array( 'Congratulations' ), 'sender' => array(), 'any' => array(), 'advanced' => '', 'match' => 'all' );
+		return array( 'subject' => self::SUBJECTS, 'sender' => array(), 'any' => array(), 'advanced' => '', 'match' => 'all' );
 	}
 
 	private static function entity_suffix() {
@@ -75,8 +78,8 @@ class AJCore_RA_Pipeline_Rules {
 	/** Lines for the Pipeline "Filters & rules" panel, describing the rules in this class. */
 	public static function rules_summary( $sections ) {
 		$sections[] = array( 'title' => __( 'Mailbox filter set by AJCore-RA', 'ajcore-ra' ), 'items' => array(
-			__( 'Zoho: subject has "Congratulations" AND sender has "sosnc.gov".', 'ajcore-ra' ),
-			__( 'Gmail (forwards): subject has "Congratulations".', 'ajcore-ra' ),
+			__( 'Zoho: subject has "Congratulations" or "Secretary of State Document Filed" AND sender has "sosnc.gov".', 'ajcore-ra' ),
+			__( 'Gmail (forwards): subject has "Congratulations" or "Secretary of State Document Filed".', 'ajcore-ra' ),
 		) );
 		$sections[] = array( 'title' => __( 'Company name (AJCore-RA)', 'ajcore-ra' ), 'items' => array(
 			__( 'Subject: "Filing: {name} (…" or "Filing: {name}", or "… for {name}" ending in LLC / Inc / Corp / LLP / LP / PLLC / PLC / Co.', 'ajcore-ra' ),
@@ -87,6 +90,7 @@ class AJCore_RA_Pipeline_Rules {
 		) );
 		$sections[] = array( 'title' => __( 'Classification, from the PDF text, then subject, then body (AJCore-RA)', 'ajcore-ra' ), 'items' => array(
 			__( 'Application for Certificate of Authority → "COA Application of {name}"; Articles of Incorporation → "AOI of {name}"; Certificate of Authority → "COA of {name}"; all in Formation Documents.', 'ajcore-ra' ),
+			__( 'Articles of Amendment → "Amendment of {name}" in Formation Documents.', 'ajcore-ra' ),
 			__( 'Articles of Organization → "AOO of {name}" in Formation Documents.', 'ajcore-ra' ),
 			__( 'Change of Registered Office and/or Registered Agent → "RA Change Confirmation - {name}" in Change of RA.', 'ajcore-ra' ),
 			__( 'Rural Rise, Misleading Mailings, Notice to Employers → SOSNC Flyers: managed under Shared flyers (Files), never filed from mail.', 'ajcore-ra' ),
@@ -119,6 +123,7 @@ class AJCore_RA_Pipeline_Rules {
 		$company_name = trim( (string) $company_name );
 		$rules        = array(
 			'application for certificate of authority' => 'COA Application',
+			'articles of amendment'                    => 'Amendment',
 			'articles of incorporation'                => 'AOI',
 			'certificate of authority'                 => 'COA',
 			'articles'                                 => 'AOO',
@@ -146,9 +151,11 @@ class AJCore_RA_Pipeline_Rules {
 
 		// Other formation filings: one generic category, a short name per document type. Checked before Articles of
 		// Organization because a multi-page application can mention other filings. Order matters: the application
-		// (whose text also says "certificate of authority") must be tested before the certificate itself.
+		// (whose text also says "certificate of authority") must be tested before the certificate itself, and an amendment
+		// before the articles it amends (its text names them).
 		$formation_rules = array(
 			'application for certificate of authority' => 'COA Application of ',
+			'articles of amendment'                    => 'Amendment of ',
 			'articles of incorporation'                => 'AOI of ',
 			'certificate of authority'                 => 'COA of ',
 		);
