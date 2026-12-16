@@ -51,7 +51,8 @@ class AJCore_RA_VO_Onboarding {
 
 	/**
 	 * What the customer sends: form field => Files category, profile column, and the wording on the page. The accepted
-	 * documents are the ones printed on PS Form 1583 (June 2024), items 8e and 9g.
+	 * documents are the ones printed on PS Form 1583 (June 2024), items 8e and 9g: profile value (50 characters at most,
+	 * the same as the staff dropdowns in AJCore and AJOps) => wording on the page. The choice is saved in column `type`.
 	 */
 	private static function documents() {
 		return array(
@@ -59,34 +60,36 @@ class AJCore_RA_VO_Onboarding {
 				'category' => 'ID Proof',
 				'column'   => 'id_file_id',
 				'title'    => 'Photo ID',
-				'hint'     => 'Any one of these:',
+				'hint'     => '',
+				'type'     => 'id_type',
 				'accepted' => array(
-					'U.S. State/Territory Driver’s or Non-Driver’s ID Card',
-					'U.S. Passport',
-					'Foreign Passport',
-					'U.S. Permanent Resident Card',
-					'U.S. Certificate of Citizenship or Naturalization',
-					'U.S. Uniformed Service ID Card',
-					'U.S. Access Card / DOD Common Access Card (CAC) / PIV Card',
-					'U.S. Tribal ID Card',
-					'U.S. University ID Card',
-					'Matricula Consular',
-					'NEXUS Card',
+					'Foreign Passport' => 'Foreign Passport',
+					'Matricula Consular' => 'Matricula Consular',
+					'NEXUS Card' => 'NEXUS Card',
+					'U.S. Access Card / CAC / PIV Card' => 'U.S. Access Card/DOD Common Access Card (CAC)/PIV Card',
+					'U.S. Certificate of Citizenship or Naturalization' => 'U.S. Certificate of Citizenship or Naturalization',
+					'U.S. Passport' => 'U.S. Passport',
+					'U.S. Permanent Resident Card' => 'U.S. Permanent Resident Card',
+					'Driver\'s License / State ID' => 'U.S. State/Territory Driver’s/Non-Driver’s ID',
+					'U.S. Tribal ID Card' => 'U.S. Tribal ID Card',
+					'U.S. Uniformed Service ID Card' => 'U.S. Uniformed Service ID Card',
+					'U.S. University Identification' => 'U.S. University Identification',
 				),
 			),
 			'address'   => array(
 				'category' => 'Address Proof',
 				'column'   => 'address_proof_file_id',
 				'title'    => 'Proof of home address',
-				'hint'     => 'Any one of these, but not the document you used as your photo ID. It must be current and show the home address you write on the form. USPS does not accept utility bills.',
+				'hint'     => 'Use a different document from your photo ID. It must be current and show the home address you write on the form. USPS does not accept utility bills.',
+				'type'     => 'address_proof_type',
 				'accepted' => array(
-					'Lease',
-					'Mortgage',
-					'Deed of Trust',
-					'Insurance Policy (Home or Vehicle)',
-					'Vehicle Registration Card',
-					'Voter ID Card',
-					'U.S. State/Territory/Tribal Driver’s or Non-Driver’s ID Card',
+					'Deed of Trust' => 'Deed of Trust',
+					'Insurance Policy (Home or Vehicle)' => 'Insurance Policy (Home or Vehicle)',
+					'Lease' => 'Lease',
+					'Mortgage' => 'Mortgage',
+					'Driver\'s License / State ID' => 'U.S. State/Territory/Tribal Driver’s or Non-Driver’s ID Card',
+					'Vehicle Registration Card' => 'Vehicle Registration Card',
+					'Voter ID' => 'Voter ID',
 				),
 			),
 			'form_1583' => array(
@@ -355,15 +358,17 @@ class AJCore_RA_VO_Onboarding {
 			exit;
 		}
 		$error = '';
+		$types = array();
 		if ( 'POST' === ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) {
 			$error = self::handle_post( $link, wp_unslash( $_POST ) );
 			if ( '' === $error ) {
 				wp_redirect( add_query_arg( 'saved', '1', self::link_url( $link ) ), 303 ); // phpcs:ignore WordPress.Security.SafeRedirect -- our own link, maybe on the relay site
 				exit;
 			}
-			$link = self::link_for( $link->customer_id ); // some documents may have been saved before the error
+			$types = self::chosen_types( wp_unslash( $_POST ) );
+			$link  = self::link_for( $link->customer_id ); // some documents may have been saved before the error
 		}
-		self::render_page( $link, $error, isset( $_GET['saved'] ) );
+		self::render_page( $link, $error, isset( $_GET['saved'] ), $types );
 		// phpcs:enable
 		exit;
 	}
@@ -382,6 +387,18 @@ class AJCore_RA_VO_Onboarding {
 		header( 'X-AJCore-Page: 1' ); // tells a relaying site this is the real page (AJCore_Page_Relay)
 	}
 
+	/** Which accepted document the customer says each upload is. @return array field => profile value */
+	private static function chosen_types( array $post ) {
+		$types = array();
+		foreach ( self::documents() as $field => $document ) {
+			$value = $post[ $field . '_type' ] ?? '';
+			if ( is_string( $value ) && isset( $document['accepted'][ $value ] ) ) {
+				$types[ $field ] = $value;
+			}
+		}
+		return $types;
+	}
+
 	/** @return string Error message, or '' when saved. */
 	private static function handle_post( $link, array $post ) {
 		if ( ! $post ) {
@@ -394,6 +411,12 @@ class AJCore_RA_VO_Onboarding {
 		$signing = isset( $post['signing'] ) && in_array( $post['signing'], array( 'office', 'notary' ), true ) ? $post['signing'] : $link->signing;
 		if ( ! $uploads && $signing === $link->signing ) {
 			return 'Please choose a file to upload.';
+		}
+		$types = self::chosen_types( $post );
+		foreach ( self::documents() as $field => $document ) {
+			if ( $document['accepted'] && ! empty( $uploads[ $field ] ) && ! isset( $types[ $field ] ) ) {
+				return $document['title'] . ': please choose which document it is, then choose your files again.';
+			}
 		}
 		$received = self::received( $link );
 		$today    = 0;
@@ -412,7 +435,7 @@ class AJCore_RA_VO_Onboarding {
 			if ( empty( $uploads[ $field ] ) ) {
 				continue;
 			}
-			$ids = self::store( $link, $document, $uploads[ $field ] );
+			$ids = self::store( $link, $document, $uploads[ $field ], $types[ $field ] ?? '' );
 			if ( count( $ids ) < count( $uploads[ $field ] ) ) {
 				$failed[] = $document['title'] . ( $ids ? ' (some files)' : '' );
 			}
@@ -422,10 +445,10 @@ class AJCore_RA_VO_Onboarding {
 			foreach ( $ids as $id ) {
 				$received[ $field ][] = array( 'id' => $id, 'at' => time() );
 			}
-			$lines[] = $document['title'] . ' uploaded (' . count( $ids ) . ')';
-			self::update_profile( $link->customer_id, static function ( $status ) use ( $field, $document, $ids ) {
+			$lines[] = $document['title'] . ' uploaded (' . count( $ids ) . ')' . ( isset( $types[ $field ] ) ? ': ' . $types[ $field ] : '' );
+			self::update_profile( $link->customer_id, static function ( $status ) use ( $field, $document, $ids, $types ) {
 				if ( 'form_1583' !== $field ) {
-					return array( $document['column'] => $ids[0] );
+					return array( $document['column'] => $ids[0], $document['type'] => $types[ $field ] );
 				}
 				// A form staff already marked complete stays the one on file.
 				return 'notarized' === $status ? array() : array( 'form_1583_file_id' => $ids[0], 'form_1583_status' => 'received', 'form_1583_date' => current_time( 'Y-m-d' ) );
@@ -493,7 +516,7 @@ class AJCore_RA_VO_Onboarding {
 	}
 
 	/** Adds the files to the customer's Files. @return int[] File record IDs; empty when nothing was saved. */
-	private static function store( $link, array $document, array $files ) {
+	private static function store( $link, array $document, array $files, $type ) {
 		global $wpdb;
 		$admin = self::admin();
 		if ( ! $admin ) {
@@ -516,7 +539,7 @@ class AJCore_RA_VO_Onboarding {
 		foreach ( $ids as $number => $id ) {
 			$wpdb->update( $wpdb->prefix . 'aj_portal_files', array(
 				'title'       => $document['category'] . ' - ' . $link->customer_name . ( $number ? ' (' . ( $number + 1 ) . ')' : '' ),
-				'description' => 'Uploaded by the customer from the virtual office onboarding link.',
+				'description' => ( '' !== $type ? $type . '. ' : '' ) . 'Uploaded by the customer from the virtual office onboarding link.',
 			), array( 'id' => $id ) );
 		}
 		return $ids;
@@ -526,7 +549,8 @@ class AJCore_RA_VO_Onboarding {
 		return '<a href="sms:+1' . esc_attr( preg_replace( '/\D/', '', self::PHONE ) ) . '">' . esc_html( self::PHONE ) . '</a>';
 	}
 
-	private static function render_page( $link, $error, $saved ) {
+	/** @param array $types Document types picked in a form that was not saved: field => profile value. */
+	private static function render_page( $link, $error, $saved, array $types = array() ) {
 		$received = self::received( $link );
 		$missing  = array_diff( array_keys( self::documents() ), array_keys( array_filter( $received ) ) );
 		ob_start();
@@ -550,8 +574,13 @@ class AJCore_RA_VO_Onboarding {
 						<label class="choice"><input type="radio" name="signing" value="office" <?php checked( $link->signing, 'office' ); ?>><span><b>At our office, no notary needed</b><br>Bring the form and your two original documents to <?php echo esc_html( self::OFFICE ); ?>. Please text us first so someone is there to meet you.</span></label>
 						<label class="choice"><input type="radio" name="signing" value="notary" <?php checked( $link->signing, 'notary' ); ?>><span><b>With a notary</b><br>Sign in front of a U.S. notary, in person or by live video. The notary completes the box on page 2. Then upload both pages here.</span></label>
 					<?php else : ?>
-						<p class="hint"><?php echo esc_html( $document['hint'] ); ?></p>
-						<ul class="accepted"><?php foreach ( $document['accepted'] as $accepted ) : ?><li><?php echo esc_html( $accepted ); ?></li><?php endforeach; ?></ul>
+						<?php if ( '' !== $document['hint'] ) : ?><p class="hint"><?php echo esc_html( $document['hint'] ); ?></p><?php endif; ?>
+						<label class="file">Which document are you uploading?
+							<select name="<?php echo esc_attr( $field ); ?>_type" data-for="<?php echo esc_attr( $field ); ?>[]">
+								<option value="">Choose one</option>
+								<?php foreach ( $document['accepted'] as $value => $label ) : ?><option value="<?php echo esc_attr( $value ); ?>" <?php selected( $types[ $field ] ?? '', $value ); ?>><?php echo esc_html( $label ); ?></option><?php endforeach; ?>
+							</select>
+						</label>
 					<?php endif; ?>
 					<label class="file"><?php echo esc_html( $done ? 'Send another copy' : ( 'form_1583' === $field ? 'Upload the signed form' : 'Upload a PDF or clear photo' ) ); ?>
 						<input type="file" name="<?php echo esc_attr( $field ); ?>[]" multiple accept="application/pdf,image/*">
@@ -563,6 +592,11 @@ class AJCore_RA_VO_Onboarding {
 		<script>
 		(function () {
 			var form = document.querySelector('form'), button = form.querySelector('button'), sent = false;
+			// A chosen file needs its document type.
+			form.querySelectorAll('select').forEach(function (select) {
+				var file = form.elements[select.getAttribute('data-for')];
+				file.addEventListener('change', function () { select.required = file.files.length > 0; });
+			});
 			form.addEventListener('submit', function (event) {
 				if (sent) { event.preventDefault(); return; }
 				sent = true;
@@ -590,14 +624,14 @@ body{margin:0;background:#f3f4f6;color:#1f2937;font:16px/1.5 system-ui,-apple-sy
 main{max-width:720px;margin:0 auto;padding:16px}
 .card{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:18px;margin-bottom:16px}
 h1{font-size:24px;line-height:1.3;margin:0 0 8px}h2{font-size:18px;margin:0 0 8px}p{margin:0 0 12px}a{color:#1d4ed8}
-.brand{font-size:14px;font-weight:600;color:#4b5563;margin:0 0 4px}.hint{font-size:15px;color:#4b5563}.accepted{margin:0 0 14px;padding-left:20px;font-size:15px;color:#4b5563}
+.brand{font-size:14px;font-weight:600;color:#4b5563;margin:0 0 4px}.hint{font-size:15px;color:#4b5563}
 .help{margin:0;padding:10px 12px;background:#eff6ff;border-radius:8px}
 .pill{display:inline-block;border-radius:99px;padding:2px 10px;font-size:13px;font-weight:600;background:#dcfce7;color:#166534;vertical-align:middle}
 .ok{background:#dcfce7;color:#166534;padding:10px 12px;border-radius:8px}.error{background:#fee2e2;color:#991b1b;padding:10px 12px;border-radius:8px}
 .button{display:inline-block;padding:10px 16px;border:1px solid #1d4ed8;border-radius:8px;font-weight:600;text-decoration:none}
 .choice{display:flex;gap:10px;align-items:flex-start;padding:12px;margin-bottom:10px;border:1px solid #d1d5db;border-radius:8px;cursor:pointer}.choice input{margin-top:5px}
-.file{display:block;font-weight:600;font-size:15px}
-input[type=file]{display:block;width:100%;margin-top:4px;padding:10px;font:inherit;font-weight:400;border:1px solid #9ca3af;border-radius:8px;background:#fff}
+.file{display:block;font-weight:600;font-size:15px}.file+.file{margin-top:14px}
+input[type=file],select{display:block;width:100%;margin-top:4px;padding:10px;font:inherit;font-weight:400;border:1px solid #9ca3af;border-radius:8px;background:#fff}
 button{width:100%;min-height:50px;font:inherit;font-weight:600;border:0;border-radius:8px;background:#15803d;color:#fff;cursor:pointer}
 </style>
 </head>
