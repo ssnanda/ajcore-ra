@@ -73,7 +73,12 @@ class AJCore_RA_Late_Notice {
 		}
 		if ( rest_sanitize_boolean( $request->get_param( 'preview' ) ) ) {
 			$pdf = self::pdf( $notice );
-			return is_wp_error( $pdf ) ? $pdf : rest_ensure_response( array( 'success' => true, 'pdf' => base64_encode( $pdf ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions
+			return is_wp_error( $pdf ) ? $pdf : rest_ensure_response( array(
+				'success' => true,
+				'pdf'     => base64_encode( $pdf ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions
+				'subject' => self::subject( $notice ),
+				'message' => implode( "\n\n", self::email_lines( $notice ) ),
+			) );
 		}
 
 		$to = array_values( array_unique( array_filter( array_map( 'sanitize_email', preg_split( '/[,;\s]+/', (string) $request->get_param( 'to' ) ) ), 'is_email' ) ) );
@@ -185,6 +190,21 @@ class AJCore_RA_Late_Notice {
 		}
 	}
 
+	private static function subject( array $n ) {
+		return 'Late Rent Notice: Demand for Possession, ' . $n['premises'];
+	}
+
+	/** The email's paragraphs. */
+	private static function email_lines( array $n ) {
+		return array(
+			$n['names'] . ',',
+			'Your rent is past due. The attached Demand for Possession is for ' . $n['premises'] . '.',
+			'Rent balance: $' . number_format( $n['amount'], 2 ) . "\nSurrender possession by: " . self::long_date( $n['by'] ) . ', before 5pm EST',
+			'Please read the attached notice. Reply to this email with any questions.',
+			$n['landlord'],
+		);
+	}
+
 	/** @return true|WP_Error */
 	private static function mail( array $to, array $n, $pdf ) {
 		$dir  = trailingslashit( get_temp_dir() ) . 'ajcore-ra-notice-' . wp_generate_password( 12, false, false );
@@ -192,14 +212,8 @@ class AJCore_RA_Late_Notice {
 		if ( ! wp_mkdir_p( $dir ) || false === file_put_contents( $file, $pdf ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
 			return new WP_Error( 'ajcore_late_notice_file', __( 'Not sent: the PDF could not be written.', 'ajcore-ra' ), array( 'status' => 424 ) );
 		}
-		$subject = 'Late Rent Notice: Demand for Possession, ' . $n['premises'];
-		$lines   = array(
-			$n['names'] . ',',
-			'Your rent is past due. The attached Demand for Possession is for ' . $n['premises'] . '.',
-			'Rent balance: $' . number_format( $n['amount'], 2 ) . "\nSurrender possession by: " . self::long_date( $n['by'] ) . ', before 5pm EST',
-			'Please read the attached notice. Reply to this email with any questions.',
-			$n['landlord'],
-		);
+		$subject = self::subject( $n );
+		$lines   = self::email_lines( $n );
 		$html    = '<div style="max-width:560px;font:16px/1.5 Arial,Helvetica,sans-serif;color:#1f2937">' . implode( '', array_map( static function ( $line ) {
 			return '<p style="margin:0 0 14px">' . nl2br( esc_html( $line ) ) . '</p>';
 		}, $lines ) ) . '</div>';

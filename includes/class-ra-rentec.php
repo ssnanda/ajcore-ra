@@ -44,6 +44,12 @@ class AJCore_RA_Rentec {
 	const RENTEC_TX_DATE_PARAMS = array( 'from' => 'start_date', 'to' => 'end_date' );
 
 	/**
+	 * Rentec's tenant list. tenant_account.php and edit_tenant.php also exist (checked 2026-12-16), but how they take the
+	 * tenant's ID is not confirmed, so no link to a single tenant until the owner supplies one.
+	 */
+	const RENTEC_TENANT_PAGE = 'tenants.php';
+
+	/**
 	 * Property picker rules for the Transactions filter and the expense/invoice form (decided with the owner 2026-12-10).
 	 * Names compare case-insensitively with spaces/punctuation ignored. Groups show as the parent only; picking one lists
 	 * the parent's ledger, which is where building expenses are booked (unit rent stays on the units). Hidden parents
@@ -1326,8 +1332,13 @@ class AJCore_RA_Rentec {
 	}
 
 	/**
-	 * Tenants tab: `_group` (the building or program the tenant's unit is under: UPOS, UPOS_VO, SCPB…, else Residential or
-	 * Other; "No property" = moved out), `_premises` (full address for the late rent notice) and `_last_notice` (date).
+	 * Tenants tab, for AJOps and wp-admin alike:
+	 *  _active       not archived and linked to a unit without a past move-out
+	 *  _group        the building or program of that unit (UPOS, UPOS_VO, SCPB…), else Residential or Other
+	 *  _place        street and unit ("304 Ardale Dr. Unit 1A"); Rentec's own name for such a unit is just "1A"
+	 *  _premises     the same with city, state and ZIP, for the late rent notice
+	 *  _last_notice  date of the last late rent notice
+	 *  _rentec_url   Rentec's page for the tenant
 	 */
 	private function label_rentec_tenants_for_ops( array $rows, $api_key, $account ) {
 		$key   = static function ( $name ) {
@@ -1343,38 +1354,49 @@ class AJCore_RA_Rentec {
 			$units[ absint( $unit['property_id'] ?? 0 ) ] = $unit;
 		}
 		$notices = AJCore_RA_Late_Notice::last_sent( $account );
+		$web     = $this->rentec_web_base_for_key( $api_key );
+		$today   = gmdate( 'Y-m-d' );
 		foreach ( $rows as &$row ) {
 			if ( ! is_array( $row ) ) {
 				continue;
 			}
-			$group = 'No property';
-			$place = '';
-			foreach ( (array) ( $row['properties'] ?? array() ) as $rented ) {
-				$id = is_array( $rented ) ? absint( $rented['property_id'] ?? 0 ) : 0;
-				if ( ! isset( $units[ $id ] ) ) {
+			$rented  = array_values( array_filter( (array) ( $row['properties'] ?? array() ), 'is_array' ) );
+			$current = array_values( array_filter( $rented, static function ( $home ) use ( $today ) {
+				$out = substr( (string) ( $home['move_out'] ?? '' ), 0, 10 );
+				return '' === $out || '0000-00-00' === $out || $out >= $today;
+			} ) );
+			$home  = $current[0] ?? $rented[0] ?? array();
+			$id    = absint( $home['property_id'] ?? 0 );
+			$unit  = $units[ $id ] ?? $home;
+			$group = $home ? ( isset( $units[ $id ] ) ? 'Residential' : 'Other' ) : 'No property';
+			for ( $up = $id, $depth = 0; $up && isset( $units[ $up ] ) && $depth < 10; $up = absint( $units[ $up ]['sub_of'] ?? 0 ), $depth++ ) {
+				$name = $key( $units[ $up ]['nickname'] ?? '' );
+				if ( isset( $named[ $name ] ) ) {
+					$group = $named[ $name ];
+					break;
+				}
+				if ( 'commercial' === strtolower( trim( (string) ( $units[ $up ]['ptype'] ?? '' ) ) ) ) {
 					$group = 'Other';
-					continue;
 				}
-				$unit  = $units[ $id ];
-				$group = 'Residential';
-				for ( $up = $id, $depth = 0; $up && isset( $units[ $up ] ) && $depth < 10; $up = absint( $units[ $up ]['sub_of'] ?? 0 ), $depth++ ) {
-					$name = $key( $units[ $up ]['nickname'] ?? '' );
-					if ( isset( $named[ $name ] ) ) {
-						$group = $named[ $name ];
-						break;
-					}
-					if ( 'commercial' === strtolower( trim( (string) ( $units[ $up ]['ptype'] ?? '' ) ) ) ) {
-						$group = 'Other';
-					}
-				}
-				$place = implode( ', ', array_filter( array_map( static function ( $field ) use ( $unit ) {
-					return trim( (string) ( $unit[ $field ] ?? '' ), " ,\t\n" );
-				}, array( 'address', 'address2', 'city', 'state', 'zip' ) ) ) );
-				break;
 			}
+
+			$line = array();
+			foreach ( array( 'address', 'address2', 'city', 'state', 'zip' ) as $field ) {
+				$line[ $field ] = trim( (string) ( $unit[ $field ] ?? '' ), " ,\t\n" );
+			}
+			// An apartment ("1A") often has only its building's address: name the unit too.
+			$code = trim( (string) ( $unit['nickname'] ?? '' ) );
+			if ( ! empty( $unit['sub_of'] ) && '' !== $line['address'] && preg_match( '/^#?[\w-]{1,6}$/', $code ) && ! preg_match( '/(?<![a-z0-9])' . preg_quote( ltrim( $code, '#' ), '/' ) . '(?![a-z0-9])/i', $line['address'] . ' ' . $line['address2'] ) ) {
+				$line['address'] .= ' Unit ' . ltrim( $code, '#' );
+			}
+			$place = '' !== $line['address'] ? implode( ', ', array_filter( array( $line['address'], $line['address2'] ) ) ) : $code;
+
+			$row['_active']      = $current && empty( $row['archived'] );
 			$row['_group']       = sanitize_text_field( $group );
-			$row['_premises']    = sanitize_text_field( $place );
+			$row['_place']       = sanitize_text_field( $place );
+			$row['_premises']    = '' !== $line['address'] ? sanitize_text_field( implode( ', ', array_filter( $line ) ) ) : '';
 			$row['_last_notice'] = $notices[ absint( $row['renter_id'] ?? 0 ) ] ?? '';
+			$row['_rentec_url']  = $web . self::RENTEC_TENANT_PAGE;
 		}
 		unset( $row );
 		return $rows;
@@ -4046,6 +4068,16 @@ class AJCore_RA_Rentec {
 			.ajra-dl dd{margin:2px 0 0;word-break:break-word}
 			.ajra-note{border-left:3px solid #dcdcde;padding:2px 10px;margin:6px 0}
 			.ajra-file{display:flex;justify-content:space-between;align-items:center;border:1px solid #dcdcde;border-radius:6px;padding:6px 10px;margin:4px 0}
+			.ajra-right{margin-left:auto}.ajra-break{flex-basis:100%;height:0}.ajra-bad{color:#b32d2e}.ajra-ok{color:#007017}
+			#ajra-search{width:260px;max-width:100%}
+			.ajra-notices{width:min(920px,calc(100vw - 32px))}
+			.ajra-notice{border-top:1px solid #dcdcde;margin-top:12px;padding-top:12px}
+			.ajra-nline{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:0 0 6px}
+			.ajra-nline .grow{flex:1 1 220px}.ajra-nline .amount{width:110px;text-align:right}
+			.ajra-nmail{white-space:pre-wrap;background:#f6f7f7;border-radius:6px;padding:10px 12px;margin:0 0 8px}
+			.ajra-notice iframe{width:100%;height:65vh;border:1px solid #dcdcde;border-radius:6px}
+			.ajra-nfoot{display:flex;gap:8px;align-items:center;position:sticky;bottom:-20px;margin:14px -24px -20px;padding:12px 24px;background:#fff;border-top:1px solid #dcdcde}
+			.ajra-nfoot span{margin-right:auto}
 			@media (max-width:700px){.ajra-grid{grid-template-columns:1fr}}
 		</style>
 		<div id="ajra-rentec-app"><p><?php esc_html_e( 'Loading…', 'ajcore-ra' ); ?></p></div>

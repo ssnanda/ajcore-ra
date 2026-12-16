@@ -115,8 +115,8 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 
 ## Tenants: overdue rent
 
-44. [x] AJOps Tenants: group chips (Residential, UPOS, UPOS_VO, SCPB…), Overdue rent / Any balance / All tenants, checkboxes, Rent Overdue and Last Notice columns. Ledgers are read only on a click, for the chosen group (2026-12-16, untested).
-45. [x] Send Late Rent Notice: reviewed per household, Demand for Possession PDF from sandip@intlord.com, Cc dyuti@intlord.com; the balance is read again before sending. Sent by hand for now (2026-12-16, untested).
+44. [x] Tenants, same in AJOps and wp-admin: group checkboxes (Residential, UPOS, UPOS_VO, SCPB…), Active tenants only, full address with unit, Overdue rent / Any balance / All tenants, checkboxes, Rent Overdue and Last Notice columns. Ledgers are read only on a click, for the chosen group (2026-12-16, untested).
+45. [x] Send Late Rent Notice: details, then a preview of every email and PDF, then Send; Demand for Possession PDF from sandip@intlord.com, Cc dyuti@intlord.com; the balance is read again before sending. Sent by hand for now (2026-12-16, untested).
 
 ## Notes
 

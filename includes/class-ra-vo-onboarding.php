@@ -59,19 +59,42 @@ class AJCore_RA_VO_Onboarding {
 				'category' => 'ID Proof',
 				'column'   => 'id_file_id',
 				'title'    => 'Photo ID',
-				'hint'     => 'Driver’s license or state ID, passport, military ID, permanent resident card, certificate of naturalization, matricula consular, NEXUS, U.S. access card or U.S. university ID.',
+				'hint'     => 'Any one of these:',
+				'accepted' => array(
+					'U.S. State/Territory Driver’s or Non-Driver’s ID Card',
+					'U.S. Passport',
+					'Foreign Passport',
+					'U.S. Permanent Resident Card',
+					'U.S. Certificate of Citizenship or Naturalization',
+					'U.S. Uniformed Service ID Card',
+					'U.S. Access Card / DOD Common Access Card (CAC) / PIV Card',
+					'U.S. Tribal ID Card',
+					'U.S. University ID Card',
+					'Matricula Consular',
+					'NEXUS Card',
+				),
 			),
 			'address'   => array(
 				'category' => 'Address Proof',
 				'column'   => 'address_proof_file_id',
 				'title'    => 'Proof of home address',
-				'hint'     => 'Current lease, mortgage or deed of trust, home or vehicle insurance policy, vehicle registration, voter card, or a driver’s license or state ID you did not already use as your photo ID. It must show the home address you write on the form. USPS does not accept utility bills.',
+				'hint'     => 'Any one of these, but not the document you used as your photo ID. It must be current and show the home address you write on the form. USPS does not accept utility bills.',
+				'accepted' => array(
+					'Lease',
+					'Mortgage',
+					'Deed of Trust',
+					'Insurance Policy (Home or Vehicle)',
+					'Vehicle Registration Card',
+					'Voter ID Card',
+					'U.S. State/Territory/Tribal Driver’s or Non-Driver’s ID Card',
+				),
 			),
 			'form_1583' => array(
 				'category' => 'USPS Form 1583',
 				'column'   => 'form_1583_file_id',
 				'title'    => 'USPS Form 1583',
 				'hint'     => '',
+				'accepted' => array(),
 			),
 		);
 	}
@@ -180,7 +203,7 @@ class AJCore_RA_VO_Onboarding {
 				__( 'Hi {name},', 'ajcore-ra' ),
 				__( 'Thank you for choosing {site_name}. USPS requires the documents below before we can receive mail for you. Use the button to upload them. No login is needed, and you can send them one at a time.', 'ajcore-ra' ),
 				__( 'Download the blank USPS Form 1583 here: {form_url}', 'ajcore-ra' ),
-				__( '- Photo ID, such as a driver’s license or passport.', 'ajcore-ra' ),
+				__( '- Photo ID, such as a driver’s license or passport. The upload page lists every ID USPS accepts.', 'ajcore-ra' ),
 				__( '- Proof of your home address, such as a current lease, vehicle registration or insurance policy. It must be a different document from your photo ID.', 'ajcore-ra' ),
 				__( '- USPS Form 1583. Sign it in person at our office, {office} (no notary needed, bring both IDs), or have it notarized and upload it.', 'ajcore-ra' ),
 			),
@@ -528,6 +551,7 @@ class AJCore_RA_VO_Onboarding {
 						<label class="choice"><input type="radio" name="signing" value="notary" <?php checked( $link->signing, 'notary' ); ?>><span><b>With a notary</b><br>Sign in front of a U.S. notary, in person or by live video. The notary completes the box on page 2. Then upload both pages here.</span></label>
 					<?php else : ?>
 						<p class="hint"><?php echo esc_html( $document['hint'] ); ?></p>
+						<ul class="accepted"><?php foreach ( $document['accepted'] as $accepted ) : ?><li><?php echo esc_html( $accepted ); ?></li><?php endforeach; ?></ul>
 					<?php endif; ?>
 					<label class="file"><?php echo esc_html( $done ? 'Send another copy' : ( 'form_1583' === $field ? 'Upload the signed form' : 'Upload a PDF or clear photo' ) ); ?>
 						<input type="file" name="<?php echo esc_attr( $field ); ?>[]" multiple accept="application/pdf,image/*">
@@ -566,7 +590,7 @@ body{margin:0;background:#f3f4f6;color:#1f2937;font:16px/1.5 system-ui,-apple-sy
 main{max-width:720px;margin:0 auto;padding:16px}
 .card{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:18px;margin-bottom:16px}
 h1{font-size:24px;line-height:1.3;margin:0 0 8px}h2{font-size:18px;margin:0 0 8px}p{margin:0 0 12px}a{color:#1d4ed8}
-.brand{font-size:14px;font-weight:600;color:#4b5563;margin:0 0 4px}.hint{font-size:15px;color:#4b5563}
+.brand{font-size:14px;font-weight:600;color:#4b5563;margin:0 0 4px}.hint{font-size:15px;color:#4b5563}.accepted{margin:0 0 14px;padding-left:20px;font-size:15px;color:#4b5563}
 .help{margin:0;padding:10px 12px;background:#eff6ff;border-radius:8px}
 .pill{display:inline-block;border-radius:99px;padding:2px 10px;font-size:13px;font-weight:600;background:#dcfce7;color:#166534;vertical-align:middle}
 .ok{background:#dcfce7;color:#166534;padding:10px 12px;border-radius:8px}.error{background:#fee2e2;color:#991b1b;padding:10px 12px;border-radius:8px}
