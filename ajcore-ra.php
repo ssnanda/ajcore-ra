@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       AJ Core RA
  * Description:       Registered Agent (NC LLC Agents) extension for AJ Core. Requires the AJ Core plugin.
- * Version:           0.5.68
+ * Version:           0.5.69
  * Requires PHP:      7.4
  * Author:            IT Spector LLC
  * Author URI:        https://itspector.com
@@ -15,7 +15,7 @@ if ( ! defined( 'WPINC' ) ) {
 	die;
 }
 
-define( 'AJCORE_RA_VERSION', '0.5.68' );
+define( 'AJCORE_RA_VERSION', '0.5.69' );
 define( 'AJCORE_RA_MIN_EXTENSION_API', 27 );
 define( 'AJCORE_RA_BASENAME', plugin_basename( __FILE__ ) );
 
@@ -44,6 +44,7 @@ require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-eviction-files.php
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-wo-vendor.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-mail.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-cmra.php';
+require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-vo-onboarding.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-suite-sync.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-reception.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-pipeline-rules.php';
@@ -90,6 +91,7 @@ function ajcore_ra_boot() {
 	AJCore_RA_WO_Vendor::init();
 	AJCore_RA_Mail::init();
 	AJCore_RA_CMRA::init();
+	AJCore_RA_VO_Onboarding::init();
 	AJCore_RA_Suite_Sync::init();
 	AJCore_RA_Reception::init();
 	AJCore_RA_Pipeline_Rules::init();

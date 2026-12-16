@@ -108,6 +108,11 @@ Facts (verified live 2026-12-10): Rentec lists transactions only with one of pro
 
 Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own flow; its unbuilt `posted` stage is unrelated for now.
 
+## Virtual office onboarding
+
+42. [x] AJOps customer → **Onboard Virtual Office** (shown for Virtual Office customers; RA Authorization is hidden unless they also have Registered Agent): emails a private link on the customer's own site for photo ID, proof of address and USPS Form 1583, signed at the office or notarized (2026-12-16, untested).
+43. [x] Uploads go to the customer's Files on the Master and are linked on the Mailbox / VO Profile; Form 1583 moves to Sent, then Received. Staff set Notarized / complete (2026-12-16, untested).
+
 ## Notes
 
 - Rentec: create-only API (no update/delete except sticky notes). AJOps Rentec screens, forms and file upload exist; test with live keys. Property/tenant note screens not built.

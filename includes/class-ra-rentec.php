@@ -2951,30 +2951,19 @@ class AJCore_RA_Rentec {
 				if ( false === $ts || $ts > $now ) {
 					continue;
 				}
-				$dated[] = array( 'ts' => $ts, 'amount' => (float) ( $entry['amount'] ?? 0 ), 'rent' => $this->rentec_is_rent_charge( $entry ) );
+				$dated[] = array( 'ts' => $ts, 'amount' => (float) ( $entry['amount'] ?? 0 ), 'rent' => $this->rentec_is_rent_charge( $entry ), 'late' => $this->rentec_is_late_fee( $entry ) );
 			}
 			usort( $dated, static function ( $a, $b ) {
 				return $a['ts'] <=> $b['ts'];
 			} );
-			// Rent in arrears for the judgment (AOC-CVM-401): rent charges since the balance was last clear, less the
-			// payments since then (applied to rent first), never more than the balance. Late fees and other charges are left out.
-			$true_balance = 0.0;
-			$rent_owed    = 0.0;
-			foreach ( $dated as $entry ) {
-				$true_balance += $entry['amount'];
-				if ( $true_balance >= -0.01 ) {
-					$rent_owed = 0.0;
-				} elseif ( $entry['amount'] > 0 ) {
-					$rent_owed = max( 0.0, $rent_owed - $entry['amount'] );
-				} elseif ( $entry['rent'] ) {
-					$rent_owed -= $entry['amount'];
-				}
-			}
-			$results[] = array(
-				'renter_id'    => $renter_id,
-				'true_balance' => round( $true_balance, 2 ),
-				'overdue'      => $true_balance < -0.01,
-				'rent_balance' => round( min( $rent_owed, max( 0.0, -$true_balance ) ), 2 ),
+			$true_balance = array_sum( array_column( $dated, 'amount' ) );
+			$results[]    = array_merge(
+				array(
+					'renter_id'    => $renter_id,
+					'true_balance' => round( $true_balance, 2 ),
+					'overdue'      => $true_balance < -0.01,
+				),
+				self::rentec_rent_part( $dated )
 			);
 		}
 
@@ -2996,6 +2985,75 @@ class AJCore_RA_Rentec {
 	private function rentec_is_rent_charge( array $entry ) {
 		$text = ( $entry['description'] ?? '' ) . ' ' . ( $entry['memo'] ?? '' ) . ' ' . ( $entry['invoice_description'] ?? '' );
 		return ! preg_match( '/late|fee|court|writ|insuffic|nsf|return|deposit|damage|util|pet\b|parking|repair|clean|key|lock/i', $text );
+	}
+
+	private function rentec_is_late_fee( array $entry ) {
+		return (bool) preg_match( '/\blate\b/i', ( $entry['description'] ?? '' ) . ' ' . ( $entry['memo'] ?? '' ) . ' ' . ( $entry['invoice_description'] ?? '' ) );
+	}
+
+	/**
+	 * Rent in arrears for the judgment (AOC-CVM-401), counted back from the balance as the owner does it (2026-12-16):
+	 * the balance is matched to the latest months' charges, newest first. Each month's late fee comes off if at least half
+	 * of that month is still owed (always for the latest), other charges (ACH reject, court costs…) come off for every month
+	 * reached, and what is left is rent. The owner's two examples:
+	 * 5,569.00 at 1,550.00 is 3 months and a small part: less 3 x 77.50 = 5,336.50.
+	 * 2,705.50 at 1,450.00 is 1 month and most of another: less 72.50, 68.00 and a 25.00 ACH reject fee = 2,540.00.
+	 *
+	 * @param array $dated Ledger up to today, oldest first: ts, amount (charges negative), rent, late.
+	 */
+	private static function rentec_rent_part( array $dated ) {
+		$owed   = 0.0;
+		$months = array(); // charges since the balance was last clear; a month starts at its rent charge
+		$blank  = array( 'month' => '', 'rent' => 0.0, 'late' => 0.0, 'count' => 0, 'other' => 0.0 );
+		foreach ( $dated as $entry ) {
+			$owed -= $entry['amount'];
+			if ( $owed <= 0.01 ) {
+				$months = array();
+				continue;
+			}
+			if ( $entry['amount'] >= 0 ) {
+				continue;
+			}
+			$month = gmdate( 'Y-m', $entry['ts'] );
+			$last  = count( $months ) - 1;
+			if ( $last < 0 || ( $entry['rent'] && '' !== $months[ $last ]['month'] && $month !== $months[ $last ]['month'] ) ) {
+				$months[] = $blank;
+				$last++;
+			}
+			if ( $entry['rent'] ) {
+				$months[ $last ]['month'] = $month;
+				$months[ $last ]['rent'] -= $entry['amount'];
+			} elseif ( $entry['late'] ) {
+				$months[ $last ]['late'] -= $entry['amount'];
+				$months[ $last ]['count']++;
+			} else {
+				$months[ $last ]['other'] -= $entry['amount'];
+			}
+		}
+		$owed  = max( 0.0, $owed );
+		$left  = $owed;
+		$count = 0;
+		$late  = 0.0;
+		$other = 0.0;
+		foreach ( array_reverse( $months ) as $index => $month ) {
+			if ( $left <= 0.01 ) {
+				break;
+			}
+			$other += min( $month['other'], $left );
+			$left  -= $month['other'];
+			$charge = $month['rent'] + $month['late'];
+			if ( $left > 0.01 && ( 0 === $index || $left >= $charge / 2 ) ) {
+				$late  += min( $month['late'], $left );
+				$count += $month['count'];
+			}
+			$left -= $charge;
+		}
+		return array(
+			'rent_balance'   => round( $owed - $late - $other, 2 ),
+			'late_fee_count' => $count,
+			'late_fee_total' => round( $late, 2 ),
+			'other_charges'  => round( $other, 2 ),
+		);
 	}
 
 	/**
