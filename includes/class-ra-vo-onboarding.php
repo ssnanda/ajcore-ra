@@ -457,6 +457,18 @@ class AJCore_RA_VO_Onboarding {
 		return $out;
 	}
 
+	/** The site's own slug for the VirtualOffice tag: saved tags may spell it differently (ajcore_ra_portal_file_settings()). */
+	private static function file_tag() {
+		foreach ( (array) ajcore_get_portal_file_settings()['tags'] as $slug => $label ) {
+			foreach ( array( $slug, $label ) as $name ) {
+				if ( 'virtualoffice' === strtolower( preg_replace( '/[^a-z0-9]/i', '', (string) $name ) ) ) {
+					return (string) $slug;
+				}
+			}
+		}
+		return '';
+	}
+
 	/** Adds the files to the customer's Files. @return int[] File record IDs; empty when nothing was saved. */
 	private static function store( $link, array $document, array $files ) {
 		global $wpdb;
@@ -474,7 +486,7 @@ class AJCore_RA_VO_Onboarding {
 			$set['size'][]     = $file['size'];
 		}
 		$ids    = array();
-		$result = $admin->upload_files_for_portal_customer( $link->customer_id, $set, $document['category'], 'virtual-office', $ids );
+		$result = $admin->upload_files_for_portal_customer( $link->customer_id, $set, $document['category'], self::file_tag(), $ids );
 		if ( is_wp_error( $result ) ) {
 			return array();
 		}
