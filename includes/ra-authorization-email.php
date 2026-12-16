@@ -60,6 +60,7 @@ function ajcore_ra_authorization_build( $built, $stripe_customer_id, $company = 
 	if ( '' === $company_name ) {
 		$company_name = (string) $customer->email;
 	}
+	$company_name = AJCore_RA_Compliance_API::company_label( $company_name ); // "A && B" => "A and B"
 
 	$address = isset( $settings['ra_authorization_address'] ) && '' !== trim( (string) $settings['ra_authorization_address'] )
 		? (string) $settings['ra_authorization_address']

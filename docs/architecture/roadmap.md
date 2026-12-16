@@ -131,6 +131,10 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 51. [x] One case list for both AJOps screens: Status column and Update status on Tenants, new status Giving time with a decide-by date (2026-12-16, untested). wp-admin's Tenants tab does not show case status: the list is kept encrypted in AJOps.
 52. [x] Same dashboard numbers on both, per household; residential counts as behind from $400 (2026-12-16, untested).
 
+## Two companies on one customer
+
+53. [x] Business name "A LLC && B LLC": Compliance keeps one record and one annual report per company; a single "&" stays part of the name (2026-12-16, untested).
+
 ## Notes
 
 - Rentec: create-only API (no update/delete except sticky notes). AJOps Rentec screens, forms and file upload exist; test with live keys. Property/tenant note screens not built.

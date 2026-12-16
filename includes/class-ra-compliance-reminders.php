@@ -118,7 +118,7 @@ class AJCore_RA_Compliance_Reminders {
 		$overdue   = $days_left < 0;
 
 		$email_tokens = array(
-			'{name}'        => '' !== trim( (string) $customer_name ) ? $customer_name : $customer_email,
+			'{name}'        => '' !== trim( (string) $customer_name ) ? AJCore_RA_Compliance_API::company_label( $customer_name ) : $customer_email,
 			'{entity_name}' => (string) $entity->entity_name,
 			'{year}'        => (string) $filing->period_year,
 			'{due_date}'    => $due_date,

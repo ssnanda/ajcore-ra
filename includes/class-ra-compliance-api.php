@@ -297,11 +297,14 @@ class AJCore_RA_Compliance_API {
 	 * - Name is the customer's business name when they have one, else their name, else email.
 	 * - First report year is the next April 15 that has not passed yet, so a record created now
 	 *   never starts out overdue and the daily job cannot send an "OVERDUE" email on day one.
-	 * - Existing records are never touched; archived customers are skipped.
+	 * - "A LLC && B LLC" is two companies: one record each, as each files its own annual report.
+	 *   The record made earlier for the joined name becomes the first company and keeps its filings.
+	 * - Other existing records are never touched; archived customers are skipped.
 	 *
+	 * @param bool $joined_only Only customers with "&&" in the name (cheap enough for every load).
 	 * @return array{created:int,active:int,inactive:int}
 	 */
-	private function sync_customers_to_entities( $dry_run = false ) {
+	private function sync_customers_to_entities( $dry_run = false, $joined_only = false ) {
 		$result = array( 'created' => 0, 'active' => 0, 'inactive' => 0 );
 
 		$pdb         = $this->get_portal_db();
@@ -311,17 +314,20 @@ class AJCore_RA_Compliance_API {
 			return $result;
 		}
 
-		$linked = array_flip( (array) $pdb->get_col( "SELECT DISTINCT stripe_customer_id FROM `{$t_entities}` WHERE stripe_customer_id <> ''" ) );
+		$linked = array();
+		foreach ( (array) $pdb->get_results( "SELECT id, stripe_customer_id, entity_name FROM `{$t_entities}` WHERE stripe_customer_id <> '' ORDER BY id" ) as $e ) {
+			$linked[ (string) $e->stripe_customer_id ][ (int) $e->id ] = self::company_key( $e->entity_name );
+		}
 
-		$ra_customers = (array) $this->get_registered_agent_customer_set();
+		$ra_customers = null; // read only when a record is created
 
 		$year  = (int) gmdate( 'Y' );
 		$first = ( gmdate( 'Y-m-d' ) <= sprintf( '%04d-04-15', $year ) ) ? $year : $year + 1;
 
-		$customers = $pdb->get_results( "SELECT stripe_customer_id, name, email, metadata FROM `{$t_customers}` WHERE portal_status IS NULL OR portal_status <> 'archived'" );
+		$customers = $pdb->get_results( "SELECT stripe_customer_id, name, email, metadata FROM `{$t_customers}` WHERE ( portal_status IS NULL OR portal_status <> 'archived' )" . ( $joined_only ? " AND ( name LIKE '%&&%' OR metadata LIKE '%&&%' )" : '' ) );
 		foreach ( (array) $customers as $c ) {
 			$cid = (string) $c->stripe_customer_id;
-			if ( '' === $cid || isset( $linked[ $cid ] ) ) {
+			if ( '' === $cid ) {
 				continue;
 			}
 
@@ -340,32 +346,105 @@ class AJCore_RA_Compliance_API {
 				continue;
 			}
 
-			$status = isset( $ra_customers[ $cid ] ) ? 'active' : 'inactive';
-			if ( ! $dry_run ) {
-				$ok = $pdb->insert( $t_entities, array(
-					'stripe_customer_id' => $cid,
-					'entity_name'        => sanitize_text_field( $name ),
-					'entity_type'        => 'llc',
-					'jurisdiction'       => 'NC',
-					'first_report_year'  => $first,
-					'due_month'          => 4,
-					'due_day'            => 15,
-					'entity_status'      => $status,
-					'created_by'         => get_current_user_id(),
-				), array( '%s', '%s', '%s', '%s', '%d', '%d', '%d', '%s', '%d' ) );
-				if ( ! $ok ) {
+			$companies = self::company_names( $name );
+			if ( count( $companies ) < 2 && count( self::company_names( (string) $c->name ) ) > 1 ) {
+				$companies = self::company_names( (string) $c->name );
+			}
+			$existing = $linked[ $cid ] ?? array();
+			if ( $existing ) {
+				if ( count( $companies ) < 2 ) {
 					continue;
 				}
-				$auto                    = get_option( self::AUTO_OPTION, array() );
-				$auto                    = is_array( $auto ) ? $auto : array();
-				$auto[ (int) $pdb->insert_id ] = $status;
-				update_option( self::AUTO_OPTION, $auto, false );
+				$companies = $this->missing_companies( $companies, $existing, array( $name, (string) $c->name, (string) $c->email ), $dry_run );
 			}
-			$result['created']++;
-			$result[ $status ]++;
+
+			foreach ( $companies as $name ) {
+				if ( null === $ra_customers ) {
+					$ra_customers = (array) $this->get_registered_agent_customer_set();
+				}
+				$status = isset( $ra_customers[ $cid ] ) ? 'active' : 'inactive';
+				if ( ! $dry_run ) {
+					$ok = $pdb->insert( $t_entities, array(
+						'stripe_customer_id' => $cid,
+						'entity_name'        => sanitize_text_field( $name ),
+						'entity_type'        => 'llc',
+						'jurisdiction'       => 'NC',
+						'first_report_year'  => $first,
+						'due_month'          => 4,
+						'due_day'            => 15,
+						'entity_status'      => $status,
+						'created_by'         => get_current_user_id(),
+					), array( '%s', '%s', '%s', '%s', '%d', '%d', '%d', '%s', '%d' ) );
+					if ( ! $ok ) {
+						continue;
+					}
+					$auto                    = get_option( self::AUTO_OPTION, array() );
+					$auto                    = is_array( $auto ) ? $auto : array();
+					$auto[ (int) $pdb->insert_id ] = $status;
+					update_option( self::AUTO_OPTION, $auto, false );
+				}
+				$result['created']++;
+				$result[ $status ]++;
+			}
 		}
 
 		return $result;
+	}
+
+	/** "A LLC && B LLC" => array( 'A LLC', 'B LLC' ). A single "&" is part of a name ("Smith & Co LLC"). */
+	public static function company_names( $name ) {
+		$names = array();
+		foreach ( explode( '&&', wp_specialchars_decode( (string) $name, ENT_QUOTES ) ) as $part ) {
+			$part = trim( $part );
+			if ( '' !== $part && ! isset( $names[ self::company_key( $part ) ] ) ) {
+				$names[ self::company_key( $part ) ] = $part;
+			}
+		}
+		return array_values( $names );
+	}
+
+	/** The same name for people to read: "A LLC and B LLC". */
+	public static function company_label( $name ) {
+		return false === strpos( wp_specialchars_decode( (string) $name, ENT_QUOTES ), '&&' ) ? (string) $name : implode( ' and ', self::company_names( $name ) );
+	}
+
+	/** For comparing names: ignores case, punctuation, "&" and "and". */
+	private static function company_key( $name ) {
+		$name = strtolower( wp_specialchars_decode( (string) $name, ENT_QUOTES ) );
+		$key  = preg_replace( '/[^\p{L}\p{N}]+/u', '', (string) preg_replace( '/\band\b/', ' ', $name ) );
+		return '' !== (string) $key ? (string) $key : $name;
+	}
+
+	/**
+	 * The companies that still need a record. A record under the customer's own (joined) name is
+	 * renamed to the first of them. Never more records than companies, so one that staff renamed
+	 * to something else does not come back as a duplicate.
+	 *
+	 * @param string[] $companies
+	 * @param string[] $existing      entity id => company_key
+	 * @param string[] $customer_names The customer's joined name, name and email.
+	 * @return string[]
+	 */
+	private function missing_companies( $companies, $existing, $customer_names, $dry_run ) {
+		$room    = count( $companies ) - count( $existing );
+		$missing = array();
+		foreach ( $companies as $company ) {
+			$id = array_search( self::company_key( $company ), $existing, true );
+			if ( false === $id ) {
+				$missing[] = $company;
+			} else {
+				unset( $existing[ $id ] );
+			}
+		}
+		$joined = array_intersect( $existing, array_map( array( __CLASS__, 'company_key' ), $customer_names ) );
+		if ( $missing && $joined ) {
+			$first = array_shift( $missing );
+			if ( ! $dry_run ) {
+				$pdb = $this->get_portal_db();
+				$pdb->update( $this->portal_table( 'aj_portal_compliance_entities' ), array( 'entity_name' => sanitize_text_field( $first ) ), array( 'id' => (int) key( $joined ) ), array( '%s' ), array( '%d' ) );
+			}
+		}
+		return array_slice( $missing, 0, max( 0, $room ) );
 	}
 
 	/**
@@ -435,6 +514,7 @@ class AJCore_RA_Compliance_API {
 	/** At most hourly, so the list screen stays quick. */
 	private function maybe_sync_customers() {
 		if ( get_transient( 'ajcore_ra_compliance_customer_sync_' . AJCORE_RA_VERSION ) ) {
+			$this->sync_customers_to_entities( false, true ); // a name just changed to "A && B" shows at once
 			return;
 		}
 		$this->sync_customers_to_entities( false );
