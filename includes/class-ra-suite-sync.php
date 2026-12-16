@@ -582,6 +582,7 @@ class AJCore_RA_Suite_Sync {
 		$best  = array();
 		foreach ( $leases as $account => $data ) {
 			$people = array();
+			$linked = self::linked_tenants( $tenants[ $account ]['rows'] ?? array() );
 			foreach ( (array) ( $tenants[ $account ]['rows'] ?? array() ) as $t ) {
 				if ( is_array( $t ) && ! empty( $t['renter_id'] ) && empty( $t['archived'] ) && empty( $t['subtenant'] ) ) {
 					$people[ absint( $t['renter_id'] ) ] = $t;
@@ -621,6 +622,7 @@ class AJCore_RA_Suite_Sync {
 					'account'       => (string) $account,
 					'renter_id'     => $renter,
 					'property_id'   => $pid,
+					'roommates'     => self::roommates( $linked[ $renter ] ?? array(), $pid ),
 					'suite'         => $units[ $account ][ $pid ]['label'],
 					'address'       => $units[ $account ][ $pid ]['address'],
 					'move_in'       => $date( $l['move_in'] ?? '' ),
@@ -638,6 +640,49 @@ class AJCore_RA_Suite_Sync {
 		return $out;
 	}
 
+	/** Tenants Rentec links to another tenant's lease, by that tenant's id. They have no lease row of their own. */
+	private static function linked_tenants( $rows ) {
+		$people = array();
+		$linked = array();
+		foreach ( (array) $rows as $t ) {
+			if ( is_array( $t ) && ! empty( $t['renter_id'] ) && empty( $t['archived'] ) ) {
+				$people[ absint( $t['renter_id'] ) ] = $t;
+			}
+		}
+		foreach ( $people as $id => $t ) {
+			$primary = absint( $t['subtenant_of'] ?? 0 );
+			if ( $primary && $primary !== $id ) {
+				$linked[ $primary ][ $id ] = $t;
+			}
+			foreach ( (array) ( $t['subtenants'] ?? array() ) as $sub ) {
+				$sub = is_scalar( $sub ) ? absint( $sub ) : 0;
+				if ( $sub && $sub !== $id && isset( $people[ $sub ] ) ) {
+					$linked[ $id ][ $sub ] = $people[ $sub ];
+				}
+			}
+		}
+		return $linked;
+	}
+
+	/** Of one tenant's linked_tenants(), those who have not moved out of the unit. @return array<int,array{renter_id:int,name:string}> */
+	private static function roommates( array $linked, $pid ) {
+		$out = array();
+		foreach ( $linked as $id => $t ) {
+			$entries = array_filter( (array) ( $t['properties'] ?? array() ), static function ( $pr ) use ( $pid ) {
+				return is_array( $pr ) && absint( $pr['property_id'] ?? 0 ) === (int) $pid;
+			} );
+			$here    = array_filter( $entries, static function ( $pr ) {
+				return ! self::moved_out( $pr['move_out'] ?? '' );
+			} );
+			$person  = trim( ( $t['f_name'] ?? '' ) . ' ' . ( $t['l_name'] ?? '' ) );
+			$name    = sanitize_text_field( '' !== $person ? $person : (string) ( $t['company'] ?? '' ) );
+			if ( '' !== $name && ( ! $entries || $here ) ) {
+				$out[] = array( 'renter_id' => (int) $id, 'name' => $name );
+			}
+		}
+		return $out;
+	}
+
 	private static function count_due( array $leases ) {
 		$n = 0;
 		foreach ( $leases as $l ) {
@@ -649,7 +694,7 @@ class AJCore_RA_Suite_Sync {
 	}
 
 	/**
-	 * Adds account, renter_id and property_id to tracked suite leases (service id "rentec_lease_<account>_<lease id>"), so
+	 * Adds account, renter_id, property_id and roommates to tracked suite leases (service id "rentec_lease_<account>_<lease id>"), so
 	 * AJOps can open the lease in Rentec. A lease no longer in the synced list keeps its row, without them.
 	 */
 	private static function with_rentec_ids( array $leases ) {
@@ -657,11 +702,16 @@ class AJCore_RA_Suite_Sync {
 		if ( is_wp_error( $accounts ) ) {
 			return $leases;
 		}
-		$by_id = array();
+		$tenants = $leases ? AJCore_RA_Rentec::rows_for_sync( 'tenants' ) : array();
+		$tenants = is_wp_error( $tenants ) ? array() : $tenants;
+		$by_id   = array();
 		foreach ( $accounts as $account => $data ) {
+			$linked = self::linked_tenants( $tenants[ $account ]['rows'] ?? array() );
 			foreach ( $data['rows'] as $l ) {
 				if ( is_array( $l ) && ! empty( $l['lease_id'] ) ) {
-					$by_id[ 'rentec_lease_' . $account . '_' . absint( $l['lease_id'] ) ] = array( 'account' => (string) $account, 'renter_id' => absint( $l['renter_id'] ?? 0 ), 'property_id' => absint( $l['property_id'] ?? 0 ) );
+					$renter = absint( $l['renter_id'] ?? 0 );
+					$pid    = absint( $l['property_id'] ?? 0 );
+					$by_id[ 'rentec_lease_' . $account . '_' . absint( $l['lease_id'] ) ] = array( 'account' => (string) $account, 'renter_id' => $renter, 'property_id' => $pid, 'roommates' => self::roommates( $linked[ $renter ] ?? array(), $pid ) );
 				}
 			}
 		}

@@ -16,7 +16,9 @@
 		// Tenants: view overdue | owes | all; groups = ticked ones, null until someone picks (Residential); checks = ledger results by tenantKey.
 		view: 'owes', groups: null, activeOnly: true, checks: {}, checkedAt: 0, checking: null, checkError: '', picked: {},
 		// cases = where each eviction case stands, sent by AJOps; null until it has. caseFilter = the dashboard number picked. colFilters = text under a column's name.
-		cases: null, casesError: '', caseFilter: 'all', colFilters: {}
+		cases: null, casesError: '', caseFilter: 'all', colFilters: {},
+		// Leases: the count picked (soon | later | ongoing | all) and suite | residential | all.
+		leaseView: 'soon', leaseType: 'all', leaseError: '', leaseWeb: {}
 	};
 
 	function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -32,7 +34,7 @@
 		var init = { method: opts.method || 'GET', headers: headers, credentials: 'same-origin' };
 		if (opts.json) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.json); }
 		if (opts.form) { init.body = opts.form; }
-		return fetch(url(path, opts.params), init).then(function (r) {
+		return fetch(opts.url || url(path, opts.params), init).then(function (r) {
 			return r.json().catch(function () { return {}; }).then(function (b) {
 				if (!r.ok) { throw new Error(b.message || ('HTTP ' + r.status)); }
 				return b;
@@ -69,7 +71,16 @@
 	// ── data ──
 	function load(refresh) {
 		var def = resDef(state.resource);
+		// A slower earlier load must not land on the tab opened after it.
+		var turn = load.turn = (load.turn || 0) + 1;
 		state.loading = true; state.error = ''; render();
+		if (def.key === 'leases') {
+			return api('', { url: cfg.leases + (cfg.leases.indexOf('?') > -1 ? '&' : '?') + 'residential=1' }).then(function (b) {
+				if (turn !== load.turn) { return; }
+				state.rows = b.leases || []; state.leaseError = b.residential_error || ''; state.leaseWeb = b.rentec_web || {};
+				state.loading = false; render();
+			}).catch(function (e) { if (turn === load.turn) { state.loading = false; state.error = e.message; render(); } });
+		}
 		var accts = state.selected.length ? state.selected : ['1'];
 		return Promise.all(accts.map(function (acct) {
 			var params = { account: acct, resource: def.fetch };
@@ -77,8 +88,14 @@
 			if (refresh) { params.refresh = '1'; }
 			return api('', { params: params });
 		})).then(function (results) {
+			if (turn !== load.turn) { return; }
 			state.accounts = results[0].accounts || [];
 			state.configured = state.accounts.filter(function (a) { return a.configured; }).map(function (a) { return a.id; });
+			// Opened on Leases, which has no accounts: the first other tab finds them here.
+			if (!state.selected.length) {
+				state.selected = state.configured.length ? state.configured : ['1'];
+				if (state.configured.length > 1) { return load(refresh); }
+			}
 			state.rows = []; state.total = 0;
 			results.forEach(function (res) {
 				state.total += res.total || 0;
@@ -90,7 +107,7 @@
 				});
 			});
 			state.page = 1; state.expanded = null; state.loading = false; render();
-		}).catch(function (e) { state.loading = false; state.error = e.message; render(); });
+		}).catch(function (e) { if (turn === load.turn) { state.loading = false; state.error = e.message; render(); } });
 	}
 	// ── local copy (sync) ──
 	function ago(sec) { return sec < 60 ? 'just now' : (sec < 3600 ? Math.round(sec / 60) + ' min ago' : Math.round(sec / 3600) + ' h ago'); }
@@ -103,7 +120,8 @@
 	}
 	function syncNow() {
 		if (!state.sync || state.syncProgress) { return; }
-		var steps = state.sync.steps, i = 0, failed = [];
+		// On Leases only what that screen reads, as in AJOps.
+		var steps = state.sync.steps.filter(function (s) { return state.resource !== 'leases' || ['tenants', 'properties', 'leases'].indexOf(s.resource) > -1; }), i = 0, failed = [];
 		state.syncError = ''; state.syncProgress = { done: 0, total: steps.length }; render();
 		(function next() {
 			if (i >= steps.length) {
@@ -545,10 +563,43 @@
 		}).join('');
 	}
 
+	// ── leases: the same screen as AJOps' /leases (src/app/(app)/leases/page.tsx). Change both together. ──
+	function leasesScreen() {
+		var type = state.leaseType, view = state.leaseView;
+		var leases = state.rows.filter(function (l) { return type === 'all' || (l.kind === 'residential') === (type === 'residential'); });
+		function inView(l, v) { return v === 'all' || (l.days_left === null ? v === 'ongoing' : (l.days_left <= 90 ? v === 'soon' : v === 'later')); }
+		function count(v) { return leases.filter(function (l) { return inView(l, v); }).length; }
+		function day(d) { var t = new Date(String(d || '').slice(0, 10) + 'T00:00:00'); return !d ? '—' : (isNaN(t) ? esc(d) : t.toLocaleDateString('en-US')); }
+		function money(n) { return n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 2 }); }
+		function pill(text, color) { return '<span class="ajra-st ajra-st-' + color + '">' + esc(text) + '</span>'; }
+		function tenant(l, id, name) { return '<button type="button" class="button-link" data-tenant="' + Number(id) + '" data-account="' + esc(l.account || '1') + '" data-name="' + esc(name) + '">' + esc(name) + '</button>'; }
+		var shown = leases.filter(function (l) { return inView(l, view); });
+		var html = '<div class="ajra-card"><div class="ajra-top"><h2 class="ajra-title">Leases</h2><div class="ajra-types">' + [['all', 'All'], ['suite', 'Suites'], ['residential', 'Residential']].map(function (t) {
+			return '<button type="button" class="ajra-type' + (type === t[0] ? ' is-active' : '') + '" data-leasetype="' + t[0] + '" aria-pressed="' + (type === t[0]) + '">' + t[1] + '</button>';
+		}).join('') + '</div><div class="ajra-side"><div>' + syncBar() + '</div></div></div><div class="ajra-counts">' + [['all', 'leases'], ['soon', 'ending in 90 days or past'], ['later', 'ending later'], ['ongoing', 'no end date']].map(function (v) {
+			var n = count(v[0]);
+			return '<button type="button" class="ajra-count' + (view === v[0] ? ' is-active' : '') + '" data-leaseview="' + v[0] + '" aria-pressed="' + (view === v[0]) + '"><strong' + (v[0] === 'soon' && n ? ' class="ajra-bad"' : '') + '>' + (state.loading && !state.rows.length ? '–' : n) + '</strong> ' + v[1] + '</button>';
+		}).join('') + '</div></div>';
+		if (state.error) { html += '<div class="notice notice-error inline"><p>Could not load leases: ' + esc(state.error) + '</p></div>'; }
+		if (state.leaseError) { html += '<div class="notice notice-error inline"><p>Could not load residential leases: ' + esc(state.leaseError) + '</p></div>'; }
+		return html + '<div class="ajra-scroll"><table class="widefat ajra-table ajra-tenant-rows ajra-leases"><thead><tr><th>Unit</th><th>Client</th><th>Status</th><th>Move-in</th><th>Lease start</th><th>Lease end</th><th>Left</th><th class="ajra-num">Rent</th><th class="ajra-num">Deposit</th><th>Rentec</th></tr></thead><tbody>' + shown.map(function (l) {
+			var name = l.customer_name || l.customer_id || ('Tenant #' + l.renter_id), left = l.days_left;
+			var color = { 'Moving out': 'red', 'Moved out': 'gray', 'Moving in': 'blue' }[l.status] || 'green';
+			return '<tr><td><strong>' + esc(l.suite) + '</strong>' + (l.address && l.address !== l.suite ? '<small>' + esc(l.address) + '</small>' : '') + '</td>' +
+				'<td class="ajra-client">' + (l.kind === 'residential' ? tenant(l, l.renter_id, name) : '<a href="' + esc(cfg.ops) + '/customers/' + encodeURIComponent(l.customer_id) + '" target="_blank" rel="noopener">' + esc(name) + '</a>') +
+				(l.roommates || []).map(function (p) { return tenant(l, p.renter_id, p.name); }).join('') + '</td>' +
+				'<td>' + (l.status ? pill(l.status, color) : '—') + '</td><td>' + day(l.move_in) + '</td><td>' + day(l.lease_start) + '</td><td>' + (l.lease_end ? day(l.lease_end) : 'Ongoing') + '</td>' +
+				'<td>' + (left === null ? '—' : (left < 0 ? pill('ended ' + -left + 'd ago', 'red') : (left <= 90 ? pill(left + ' days', 'yellow') : left + ' days'))) + '</td>' +
+				'<td class="ajra-num">' + money(l.rent) + '</td><td class="ajra-num">' + money(l.deposit) + '</td><td>' + (l.renter_id && l.property_id
+					? '<a href="' + esc(state.leaseWeb[l.account] || 'https://secure.rentecdirect.com/owners/') + 'modify_lease.php?tenant_id=' + Number(l.renter_id) + '&amp;property_id=' + Number(l.property_id) + '&amp;ts=' + Math.floor(Date.now() / 1000) + '" target="_blank" rel="noopener noreferrer" style="white-space:nowrap">Update lease ↗</a>' : '—') + '</td></tr>';
+		}).join('') + (shown.length ? '' : '<tr><td colspan="10">' + (state.loading ? 'Loading Leases…' : (state.rows.length ? 'No leases here.' : 'No tracked leases.')) + '</td></tr>') + '</tbody></table></div>';
+	}
+
 	function render() {
 		if (!state.schema) { root.innerHTML = '<p>Loading…</p>'; return; }
 		var def = resDef(state.resource);
-		var html = syncBar() + '<div id="ajra-nav" class="ajra-nav"></div>';
+		var html = '<div id="ajra-nav" class="ajra-nav"></div>';
+		if (def.key === 'leases') { root.innerHTML = html + leasesScreen(); renderNav(); return; }
 		var tenants = def.filter === 'tenants', columns = columnsOf(def), rows = visibleRows();
 		var shown = rows.reduce(function (n, r) { return n + membersOf(r).length; }, 0);
 		// Header as in AJOps: the main task on the left, less-used controls on the right.
@@ -559,7 +610,7 @@
 				return '<label><input type="checkbox" data-status="' + esc(s[0]) + '"' + (state.statuses[s[0]] ? ' checked' : '') + '> ' + esc(s[1]) + '</label>';
 			}).join('');
 		}
-		html += (document.getElementById('ajra-diag') ? '<button type="button" class="button button-small" id="ajra-opendiag">Diagnostics</button>' : '') +
+		html += syncBar() + (document.getElementById('ajra-diag') ? '<button type="button" class="button button-small" id="ajra-opendiag">Diagnostics</button>' : '') +
 			'<button type="button" class="button button-small" id="ajra-refresh"' + (state.loading ? ' disabled' : '') + '>' + (state.loading ? 'Loading…' : 'Refresh') + '</button></div><div>' +
 			'<span class="description">' + (state.selected.length > 1 ? state.selected.length + ' Rentec accounts' : esc((state.accounts.filter(function (a) { return a.id === state.selected[0]; })[0] || {}).label || '')) + ' · ' + (shown === state.total ? '' : shown + ' of ') + state.total + ' records</span>' +
 			state.accounts.map(function (a) {
@@ -614,6 +665,11 @@
 		if (t.id === 'ajra-sync-now') { syncNow(); return; }
 		if (t.id === 'ajra-refresh') { load(true); loadCounts(); return; }
 		if (t.id === 'ajra-opendiag') { var diag = document.getElementById('ajra-diag'); diag.open = true; diag.scrollIntoView({ behavior: 'smooth' }); return; }
+		var person = t.closest('[data-tenant]');
+		if (person) { openTenant({ renter_id: person.getAttribute('data-tenant'), _rentec_account: person.getAttribute('data-account'), f_name: person.getAttribute('data-name') }); return; }
+		var leaseView = t.closest('[data-leaseview]'), leaseType = t.closest('[data-leasetype]');
+		if (leaseView) { state.leaseView = leaseView.getAttribute('data-leaseview'); render(); return; }
+		if (leaseType) { state.leaseType = leaseType.getAttribute('data-leasetype'); render(); return; }
 		var tile = t.closest('[data-case]');
 		if (tile) {
 			var pick = tile.getAttribute('data-case');
@@ -871,6 +927,9 @@
 	var initial = (new URLSearchParams(window.location.search)).get('rentec_resource');
 	api('/schema').then(function (schema) {
 		state.schema = schema;
+		// AJOps has Leases as a page of its own, so the shared definition does not list it.
+		var after = schema.resources.map(function (r) { return r.key; }).indexOf('tenants') + 1;
+		if (cfg.leases) { schema.resources.splice(after || schema.resources.length, 0, { key: 'leases', label: 'Leases', columns: {}, badge: { key: 'leases', title: 'Ending in 90 days or past' } }); }
 		schema.work_order_statuses.forEach(function (s) { state.statuses[s[0]] = s[0] !== 'Closed'; });
 		state.resource = initial && resDef(initial) ? initial : 'work_orders';
 		state.selected = [];
@@ -880,11 +939,14 @@
 		window.setInterval(loadSyncStatus, 60000);
 		if (resDef(state.resource).filter === 'tenants') { loadCases(); }
 		document.addEventListener('visibilitychange', function () { if (!document.hidden && resDef(state.resource).filter === 'tenants') { loadCases(); } });
+		if (state.resource === 'leases') { load(); return; }
 		// First fetch discovers the configured accounts, then widens to all of them (as AJOps does).
 		var def = resDef(state.resource), params = { account: '1', resource: def.fetch };
 		if (state.resource === 'work_orders') { params.statuses = Object.keys(state.statuses).filter(function (k) { return state.statuses[k]; }).join(','); }
 		state.loading = true; render();
+		var turn = load.turn = (load.turn || 0) + 1;
 		api('', { params: params }).then(function (first) {
+			if (turn !== load.turn) { return; }
 			state.accounts = first.accounts || [];
 			state.configured = state.accounts.filter(function (a) { return a.configured; }).map(function (a) { return a.id; });
 			state.selected = state.configured.length ? state.configured : ['1'];

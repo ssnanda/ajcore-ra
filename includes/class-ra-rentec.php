@@ -1872,6 +1872,8 @@ class AJCore_RA_Rentec {
 			$rows = $get( $base . 'owners', 600 );
 			$counts['owners'] += null === $rows ? 0 : count( $rows );
 		}
+		$leases           = AJCore_RA_Suite_Sync::filter_counts( array() );
+		$counts['leases'] = (int) $leases['leases']['value'];
 		return rest_ensure_response( array( 'counts' => $counts, 'partial' => $errors > 0 ) );
 	}
 
@@ -4089,7 +4091,23 @@ class AJCore_RA_Rentec {
 		?>
 		<style>
 			#ajra-rentec-app{margin-top:6px}
-			.ajra-sync{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 10px;padding:6px 12px;background:#fff;border:1px solid #dcdcde;border-radius:6px;color:#50575e}
+			.ajra-sync{display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center;color:#50575e;font-size:12px}
+			/* AJCore's admin styles make buttons and tables large; these screens are compact, as in AJOps. */
+			#ajra-rentec-app .button{min-height:28px;line-height:26px;padding:0 12px!important;border-radius:6px!important;font-size:12px;font-weight:600!important;box-shadow:none!important}
+			#ajra-rentec-app .ajra-side .button{min-height:24px;line-height:22px;padding:0 8px!important}
+			#ajra-rentec-app .widefat{border-radius:8px!important}
+			#ajra-rentec-app .widefat td,#ajra-rentec-app .widefat th{padding:6px 10px!important}
+			#ajra-rentec-app .widefat thead th{font-weight:600!important}
+			#ajra-rentec-app .widefat tr.ajra-colf th{padding-top:0!important}
+			.ajra-title{margin:0;font-size:18px;line-height:1.4}
+			.ajra-types{display:inline-flex;gap:4px}
+			.ajra-type{border:0;background:none;border-radius:6px;padding:4px 12px;cursor:pointer;font-weight:500;color:#50575e}.ajra-type:hover{background:#f0f0f1}.ajra-type.is-active{background:#2271b1;color:#fff}
+			.ajra-counts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+			.ajra-count{border:1px solid #dcdcde;background:#fff;border-radius:8px;padding:5px 12px;cursor:pointer;font-size:13px}.ajra-count:hover{background:#f6f7f7}
+			.ajra-count.is-active{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1;background:#f0f6fc}
+			.ajra-leases th{cursor:default}.ajra-leases .ajra-num{text-align:right;white-space:nowrap}.ajra-leases small{display:block;color:#646970}
+			.ajra-leases .button-link{display:block;text-decoration:none;text-align:left}.ajra-leases .ajra-client a{display:block}
+			.ajra-st-green{background:#dcfce7;color:#15803d}.ajra-st-red{background:#fee2e2;color:#b91c1c}.ajra-st-yellow{background:#fef9c3;color:#a16207}.ajra-st-blue{background:#dbeafe;color:#1d4ed8}.ajra-st-gray{background:#f3f4f6;color:#4b5563}
 			.ajra-nav{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
 			.ajra-tab{border:1px solid #c3c4c7;background:#fff;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
 			.ajra-tab.is-active{background:#2271b1;border-color:#2271b1;color:#fff}
@@ -4149,7 +4167,7 @@ class AJCore_RA_Rentec {
 			@media (max-width:700px){.ajra-grid{grid-template-columns:1fr}}
 		</style>
 		<div id="ajra-rentec-app"><p><?php esc_html_e( 'Loading…', 'ajcore-ra' ); ?></p></div>
-		<script>window.AJRA_RENTEC = <?php echo wp_json_encode( array( 'base' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/rentec' ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'ops' => untrailingslashit( (string) apply_filters( 'ajcore_ops_url', get_option( 'ajcore_ops_url', 'https://ops.ncllcagents.com' ) ) ) ) ); ?>;</script>
+		<script>window.AJRA_RENTEC = <?php echo wp_json_encode( array( 'base' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/rentec' ), 'leases' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/suite-leases' ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'ops' => untrailingslashit( (string) apply_filters( 'ajcore_ops_url', get_option( 'ajcore_ops_url', 'https://ops.ncllcagents.com' ) ) ) ) ); ?>;</script>
 		<script src="<?php echo esc_url( plugin_dir_url( dirname( __DIR__ ) . '/ajcore-ra.php' ) . 'assets/rentec-workspace.js?ver=' . (int) @filemtime( $file ) ); ?>"></script>
 		<?php
 	}

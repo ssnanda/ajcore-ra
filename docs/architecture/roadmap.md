@@ -135,6 +135,7 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 
 53. [x] Business name "A LLC && B LLC": Compliance keeps one record and one annual report per company; a single "&" stays part of the name (2026-12-16, untested).
 54. [x] Tenants: one line per household (same lease, or same residential property) with everyone in it and the balance once; wp-admin's Tenants tab matches AJOps: dashboard numbers, Status, column filters, header. AJOps sends case dates and stages to POST /ops/rentec/cases; statuses are still set in AJOps (2026-12-16, untested).
+55. [x] Leases: roommates named under the main tenant; wp-admin Rentec has a Leases tab matching AJOps /leases, and the sync line sits at the right of the header (2026-12-16, untested).
 
 ## Notes
 
