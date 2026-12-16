@@ -134,7 +134,7 @@
 			rows = rows.filter(function (r) { return state.statuses[canonicalStatus(r.status)]; });
 		} else if (def.filter === 'tenants') {
 			var ticked = activeGroups(), q = state.search.trim().toLowerCase();
-			rows = rows.filter(function (r) { return (state.view === 'all' || Number(r.balance || 0) < 0) && isActive(r) && inGroups(r, ticked); });
+			rows = rows.filter(function (r) { return (state.view === 'all' || isBehind(r)) && isActive(r) && inGroups(r, ticked); });
 			if (q) {
 				rows = rows.filter(function (r) {
 					var props = Array.isArray(r.properties) ? r.properties : [];
@@ -149,7 +149,7 @@
 			rows.forEach(function (r) {
 				var c = state.checks[tenantKey(r)], props = Array.isArray(r.properties) ? r.properties : [];
 				r._rent_owed = c && c.overdue ? c.rent : null;
-				r._amount_owed = Math.max(0, -(c ? c.balance : Number(r.balance || 0)));
+				r._amount_owed = owedBy(r);
 				r._property_label = r._place || props.map(function (p) { return p.nickname || ''; }).filter(Boolean).join(', ');
 			});
 			if (!state.sortField && state.view !== 'all') { rows.sort(function (a, b) { return b._amount_owed - a._amount_owed; }); }
@@ -164,6 +164,10 @@
 	// AJOps has the same controls and dialog (RentecWorkspace.tsx, LateNoticeModal.tsx): change both together.
 	var TENANT_KEY = 'ajra:rentec:tenants:v1', TENANT_MAX_AGE = 30 * 60 * 1000;
 	function tenantKey(r) { return r._rentec_account + ':' + Number(r.renter_id); }
+	/** A residential tenant who owes less than this is not listed as behind. Same as AJOps (tenantCases.ts). */
+	var MIN_RESIDENTIAL = 400;
+	function owedBy(r) { var c = state.checks[tenantKey(r)]; return Math.max(0, -(c ? c.balance : Number(r.balance || 0))); }
+	function isBehind(r) { var owed = owedBy(r); return owed > 0 && (r._group !== 'Residential' || owed >= MIN_RESIDENTIAL); }
 	function isActive(r) { return !state.activeOnly || r._active !== false; }
 	function inGroups(r, groups) { return !r._group || groups.indexOf(r._group) > -1; }
 	function usd(n) { return Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' }); }
@@ -171,7 +175,7 @@
 	function tenantGroups() {
 		var counts = {}, last = ['Other', 'No property'];
 		state.rows.forEach(function (r) {
-			if (r._group && isActive(r)) { counts[r._group] = (counts[r._group] || 0) + (state.view === 'all' || Number(r.balance || 0) < 0 ? 1 : 0); }
+			if (r._group && isActive(r)) { counts[r._group] = (counts[r._group] || 0) + (state.view === 'all' || isBehind(r) ? 1 : 0); }
 		});
 		function rank(n) { return n === 'Residential' ? -1 : last.indexOf(n) + 1; }
 		return Object.keys(counts).sort(function (a, b) { return rank(a) - rank(b) || a.localeCompare(b); }).map(function (n) { return [n, counts[n]]; });
@@ -201,7 +205,7 @@
 		if (state.checking) { return; }
 		var ticked = activeGroups(), byAccount = {}, total = 0, done = 0;
 		state.rows.forEach(function (r) {
-			if (Number(r.balance || 0) < 0 && Number(r.renter_id) && isActive(r) && inGroups(r, ticked) && (again || !state.checks[tenantKey(r)])) {
+			if (isBehind(r) && Number(r.renter_id) && isActive(r) && inGroups(r, ticked) && (again || !state.checks[tenantKey(r)])) {
 				(byAccount[r._rentec_account] = byAccount[r._rentec_account] || []).push(Number(r.renter_id)); total++;
 			}
 		});
@@ -239,14 +243,16 @@
 	/** A ticked row hidden by a filter is never acted on. */
 	function pickedRows() { return visibleRows().filter(function (r) { return state.picked[tenantKey(r)]; }); }
 	function tenantFilters() {
-		var off = state.checking ? ' disabled' : '', ticked = activeGroups(), groups = tenantGroups(), html = '<div class="ajra-filters">';
+		var off = state.checking ? ' disabled' : '', ticked = activeGroups(), groups = tenantGroups(), html = '<div class="ajra-filters">',
+			behind = state.rows.filter(function (r) { return isActive(r) && inGroups(r, ticked) && isBehind(r); });
+		html += '<strong class="ajra-bad" title="Residential from $' + MIN_RESIDENTIAL + '. Case status is in AJOps.">' + behind.length + ' behind · ' + esc(usd(behind.reduce(function (n, r) { return n + owedBy(r); }, 0))) + '</strong>';
 		if (groups.length) {
 			html += '<label class="ajra-label"><input type="checkbox" id="ajra-allgroups"' + off + (groups.every(function (g) { return ticked.indexOf(g[0]) > -1; }) ? ' checked' : '') + '> All</label>' + groups.map(function (g) {
 				return '<label><input type="checkbox" data-group="' + esc(g[0]) + '"' + off + (ticked.indexOf(g[0]) > -1 ? ' checked' : '') + '> ' + esc(g[0]) + ' <span class="description">' + g[1] + '</span></label>';
 			}).join('');
 		}
 		html += '<label class="ajra-label ajra-right" title="Off also lists tenants who moved out"><input type="checkbox" id="ajra-active"' + off + (state.activeOnly ? ' checked' : '') + '> Active tenants only</label><span class="ajra-break"></span><span class="button-group">' +
-			[['overdue', 'Overdue rent'], ['owes', 'Any balance'], ['all', 'All tenants']].map(function (v) {
+			[['overdue', 'Overdue rent'], ['owes', 'Behind'], ['all', 'All tenants']].map(function (v) {
 				return '<button type="button" class="button' + (state.view === v[0] ? ' button-primary' : '') + '" data-view="' + v[0] + '" aria-pressed="' + (state.view === v[0]) + '"' + (state.checking || state.loading ? ' disabled' : '') + '>' + v[1] + '</button>';
 			}).join('') + '</span><input type="search" id="ajra-search" aria-label="Search tenants" placeholder="Name, email, phone, property…" value="' + esc(state.search) + '">';
 		if (state.checking) { html += '<span class="description">Checking ledgers · ' + state.checking.done + '/' + state.checking.total + '</span>'; }

@@ -118,6 +118,19 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 44. [x] Tenants, same in AJOps and wp-admin: group checkboxes (Residential, UPOS, UPOS_VO, SCPB…), Active tenants only, full address with unit, Overdue rent / Any balance / All tenants, checkboxes, Rent Overdue and Last Notice columns. Ledgers are read only on a click, for the chosen group (2026-12-16, untested).
 45. [x] Send Late Rent Notice: details, then a preview of every email and PDF, then Send; Demand for Possession PDF from sandip@intlord.com, Cc dyuti@intlord.com; the balance is read again before sending. Sent by hand for now (2026-12-16, untested).
 
+## CMRA: one mailbox record
+
+46. [x] The customer page's Mailbox / VO Profile and CMRA are one record; it is checked and edited in CMRA, the customer page shows a summary (2026-12-16, untested).
+47. [x] Work queue: Review documents, Update at USPS, Ready for USPS, Information missing, Entered at USPS, Closed. New customers appear before they have a PMB (2026-12-16, untested).
+48. [x] Notes and history per mailbox; a replaced ID keeps its type, issuer, number and expiration (2026-12-16, untested).
+49. [x] Standard file names, old documents marked OLD, files in RustFS (`AJCore_RA_CMRA_Record`) (2026-12-16, untested).
+50. [ ] USPS submission: no public API found. Entered by hand in the USPS CMRA Customer Registration Database and dated here; check its user guide for a bulk upload.
+
+## Tenants and Eviction linked
+
+51. [x] One case list for both AJOps screens: Status column and Update status on Tenants, new status Giving time with a decide-by date (2026-12-16, untested). wp-admin's Tenants tab does not show case status: the list is kept encrypted in AJOps.
+52. [x] Same dashboard numbers on both, per household; residential counts as behind from $400 (2026-12-16, untested).
+
 ## Notes
 
 - Rentec: create-only API (no update/delete except sticky notes). AJOps Rentec screens, forms and file upload exist; test with live keys. Property/tenant note screens not built.

@@ -5,8 +5,9 @@
  * AJOps → customer → Onboard Virtual Office emails the link. On the page the customer uploads a photo ID, a proof of
  * address and the signed USPS Form 1583, or says they will sign the form at the office (no notary needed then).
  *
- *  - Uploads become normal customer Files (ID Proof / Address Proof / USPS Form 1583) and are linked on the Mailbox / VO
- *    Profile. Form 1583 becomes "Received"; staff check it and set "Notarized / complete" themselves.
+ *  - Uploads become normal customer Files (ID Proof / Address Proof / USPS Form 1583) and go on the mailbox record
+ *    (AJCore_RA_CMRA_Record), which names them and puts them up for review in CMRA. Form 1583 becomes "Received"; staff
+ *    check it and set "Notarized / complete" themselves.
  *  - The email is sent by the customer's own site, so the link carries that site's domain. Links live in the portal DB;
  *    the page and the files are always handled by the Master (AJOps reads Files there), reached from the other sites
  *    through AJCore_Page_Relay.
@@ -157,6 +158,11 @@ class AJCore_RA_VO_Onboarding {
 		return is_array( $received ) ? $received : array();
 	}
 
+	/** @return string[] Documents USPS accepts ('photo_id' or 'address'), as saved. */
+	public static function accepted( $field ) {
+		return array_keys( self::documents()[ $field ]['accepted'] );
+	}
+
 	/** Writes the given columns of the customer's Mailbox / VO Profile, creating the profile when there is none. */
 	private static function update_profile( $customer_id, callable $changes ) {
 		$kit   = AJCore_Extensions::rest_toolkit();
@@ -165,7 +171,7 @@ class AJCore_RA_VO_Onboarding {
 		if ( ! $kit['table_exists']( $db, $table ) ) {
 			return;
 		}
-		$row  = $db->get_row( $db->prepare( "SELECT id, form_1583_status FROM `{$table}` WHERE customer_id = %s", $customer_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+		$row  = $db->get_row( $db->prepare( "SELECT * FROM `{$table}` WHERE customer_id = %s", $customer_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL
 		$data = $changes( $row ? (string) $row->form_1583_status : 'none' );
 		if ( ! $data ) {
 			return;
@@ -175,6 +181,7 @@ class AJCore_RA_VO_Onboarding {
 		} else {
 			$db->insert( $table, array_merge( array( 'customer_id' => $customer_id ), $data ) );
 		}
+		AJCore_RA_CMRA_Record::changed( $customer_id, $row ? (array) $row : array() );
 	}
 
 	// ── Email ───────────────────────────────────────────────────────────────────
@@ -333,7 +340,7 @@ class AJCore_RA_VO_Onboarding {
 		$contact = ajcore_ra_business_contact( array() );
 		$to      = sanitize_email( (string) apply_filters( 'ajcore_ra_vo_onboarding_notify', isset( $contact['email'] ) ? $contact['email'] : get_option( 'admin_email' ) ) );
 		if ( is_email( $to ) ) {
-			wp_mail( $to, 'Virtual office documents: ' . $link->customer_name, $link->customer_name . " (virtual office onboarding)\n\n- " . implode( "\n- ", $lines ) . "\n\nReview them in AJOps: open the customer, then Files and Mailbox / VO Profile.\nCustomer ID: " . $link->customer_id );
+			wp_mail( $to, 'Virtual office documents: ' . $link->customer_name, $link->customer_name . " (virtual office onboarding)\n\n- " . implode( "\n- ", $lines ) . "\n\nReview them in AJOps under CMRA.\nCustomer ID: " . $link->customer_id );
 		}
 	}
 
@@ -446,13 +453,7 @@ class AJCore_RA_VO_Onboarding {
 				$received[ $field ][] = array( 'id' => $id, 'at' => time() );
 			}
 			$lines[] = $document['title'] . ' uploaded (' . count( $ids ) . ')' . ( isset( $types[ $field ] ) ? ': ' . $types[ $field ] : '' );
-			self::update_profile( $link->customer_id, static function ( $status ) use ( $field, $document, $ids, $types ) {
-				if ( 'form_1583' !== $field ) {
-					return array( $document['column'] => $ids[0], $document['type'] => $types[ $field ] );
-				}
-				// A form staff already marked complete stays the one on file.
-				return 'notarized' === $status ? array() : array( 'form_1583_file_id' => $ids[0], 'form_1583_status' => 'received', 'form_1583_date' => current_time( 'Y-m-d' ) );
-			} );
+			AJCore_RA_CMRA_Record::add_file( $link->customer_id, $document['column'], (int) $ids[0], $types[ $field ] ?? '', 'Customer' );
 		}
 		if ( $signing !== $link->signing ) {
 			$lines[] = 'office' === $signing ? 'Will sign Form 1583 at our office' : 'Will have Form 1583 notarized';
@@ -532,13 +533,14 @@ class AJCore_RA_VO_Onboarding {
 			$set['size'][]     = $file['size'];
 		}
 		$ids    = array();
+		AJCore_RA_CMRA_Record::$paused = true; // handle_post() adds them to the record once, together
 		$result = $admin->upload_files_for_portal_customer( $link->customer_id, $set, $document['category'], self::file_tag(), $ids );
+		AJCore_RA_CMRA_Record::$paused = false;
 		if ( is_wp_error( $result ) ) {
 			return array();
 		}
-		foreach ( $ids as $number => $id ) {
+		foreach ( $ids as $id ) {
 			$wpdb->update( $wpdb->prefix . 'aj_portal_files', array(
-				'title'       => $document['category'] . ' - ' . $link->customer_name . ( $number ? ' (' . ( $number + 1 ) . ')' : '' ),
 				'description' => ( '' !== $type ? $type . '. ' : '' ) . 'Uploaded by the customer from the virtual office onboarding link.',
 			), array( 'id' => $id ) );
 		}

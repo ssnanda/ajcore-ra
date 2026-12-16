@@ -49,6 +49,9 @@ class AJCore_RA_Rentec {
 	 */
 	const RENTEC_TENANT_PAGE = 'tenants.php';
 
+	/** Residential tenants who owe less are not listed as behind; same in rentec-workspace.js and AJOps tenantCases.ts. */
+	const MIN_RESIDENTIAL_BEHIND = 400;
+
 	/**
 	 * Property picker rules for the Transactions filter and the expense/invoice form (decided with the owner 2026-12-10).
 	 * Names compare case-insensitively with spaces/punctuation ignored. Groups show as the parent only; picking one lists
@@ -1772,7 +1775,7 @@ class AJCore_RA_Rentec {
 		$base   = 'https://secure.rentecdirect.com/api/v3/';
 		$counts = array( 'work_orders' => 0, 'tenants' => 0, 'leads' => 0, 'applications' => 0, 'messages' => 0, 'properties' => 0, 'vendors' => 0, 'owners' => 0 );
 		$errors = 0;
-		foreach ( $selected['accounts'] as $account ) {
+		foreach ( $selected['accounts'] as $account_id => $account ) {
 			if ( empty( $account['key'] ) ) {
 				continue;
 			}
@@ -1795,8 +1798,10 @@ class AJCore_RA_Rentec {
 			if ( null === $rows ) {
 				$errors++;
 			} else {
-				foreach ( $rows as $row ) {
-					if ( is_array( $row ) && empty( $row['archived'] ) && (float) ( $row['balance'] ?? 0 ) < 0 ) {
+				foreach ( $this->label_rentec_tenants_for_ops( $rows, $key, (string) $account_id ) as $row ) {
+					// Behind, as on the Tenants tab.
+					$owed = is_array( $row ) && $row['_active'] ? -1 * (float) ( $row['balance'] ?? 0 ) : 0;
+					if ( $owed > 0 && ( 'Residential' !== $row['_group'] || $owed >= self::MIN_RESIDENTIAL_BEHIND ) ) {
 						$counts['tenants']++;
 					}
 				}
