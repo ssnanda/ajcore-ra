@@ -617,7 +617,7 @@ class AJCore_RA_Rentec {
 		$catalog[] = $e( 'GET', '/ops/rentec', 'Rentec Direct resource list (resource, account, statuses; transactions need one of property_id|bank_id|category_id|renter_id, optional from/to dates) proxied live from Rentec API v3.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/work-orders/{id}', 'One Rentec work order with notes and files.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/tenants/{id}', 'One Rentec tenant.' );
-		$catalog[] = $e( 'POST', '/ops/rentec/tenants/overdue', 'Overdue-balance calculation for the supplied Rentec tenants.' );
+		$catalog[] = $e( 'POST', '/ops/rentec/tenants/overdue', 'Overdue-balance calculation for the supplied Rentec tenants, with their court cost charges and payments (COURT #).' );
 		$catalog[] = $e( 'POST', '/ops/rentec/work-orders', 'Creates a Rentec work order.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/work-order-options', 'Properties, vendors and categories for the work-order form.' );
 		$catalog[] = $e( 'POST', '/ops/rentec/leads', 'Creates a Rentec lead (the API has no update/delete for leads).' );
@@ -1633,6 +1633,18 @@ class AJCore_RA_Rentec {
 			if ( $wo_number && ! preg_match( '/\bWO\s*#\s*' . $wo_number . '\b/i', (string) ( $payload['memo'] ?? '' ) ) ) {
 				$rest            = trim( (string) ( $payload['memo'] ?? '' ) );
 				$payload['memo'] = 'WO #' . $wo_number . ( '' !== $rest ? ' · ' . $rest : '' );
+			}
+			// Court costs charged to a tenant: "COURT #<file number>" leads the Memo, so the charge and the tenant's payments
+			// can be found on the ledger (see rentec_court_entries). Only with a tenant: the charge belongs on their ledger.
+			$court_ref = substr( trim( (string) preg_replace( '/[^A-Z0-9-]/', '', strtoupper( (string) $request->get_param( 'court_ref' ) ) ), '-' ), 0, 40 );
+			if ( '' !== $court_ref ) {
+				if ( empty( $payload['renter_id'] ) ) {
+					return new WP_Error( 'ajcore_rentec_required', __( 'Choose the tenant to charge.', 'ajcore-ra' ), array( 'status' => 400 ) );
+				}
+				if ( ! preg_match( '/\bCOURT\s*#\s*' . preg_quote( $court_ref, '/' ) . '(?![A-Z0-9-])/i', (string) ( $payload['memo'] ?? '' ) ) ) {
+					$rest            = trim( (string) ( $payload['memo'] ?? '' ) );
+					$payload['memo'] = 'COURT #' . $court_ref . ( '' !== $rest ? ' · ' . $rest : '' );
+				}
 			}
 			$pay_link = $this->clean_rentec_value( $request->get_param( 'pay_link' ), 'url' );
 			if ( '' !== $pay_link ) {
@@ -3002,7 +3014,8 @@ class AJCore_RA_Rentec {
 				}
 				if ( ! preg_match( '/\bWO\s*#\s*(\d+)/i', implode( "\n", $texts ), $m ) ) {
 					// No "WO #" anywhere (e.g. the Memo was replaced in Rentec): kept for match_unlinked_wo_expense.
-					if ( $item['property_id'] ) {
+					// Court costs charged to a tenant are never a work order's invoice.
+					if ( $item['property_id'] && ! preg_match( '/\bCOURT\s*#/i', implode( "\n", $texts ) ) ) {
 						$this->rentec_unlinked_wo_expenses[] = $item;
 					}
 					continue;
@@ -3341,6 +3354,8 @@ class AJCore_RA_Rentec {
 		// alongside other Rentec traffic from this account.
 		$renter_ids = array_slice( $renter_ids, 0, 30 );
 
+		// Court cost charges posted earlier: found by ID even when their Memo was changed in Rentec.
+		$court_ids     = array_fill_keys( array_filter( array_map( 'absint', (array) $request->get_param( 'transaction_ids' ) ) ), true );
 		$api_key       = $selected['account']['key'];
 		$now           = time();
 		$fetch_results = $this->fetch_rentec_tenant_transactions_concurrent( $renter_ids, $api_key );
@@ -3391,6 +3406,7 @@ class AJCore_RA_Rentec {
 					'renter_id'    => $renter_id,
 					'true_balance' => round( $true_balance, 2 ),
 					'overdue'      => $true_balance < -0.01,
+					'court'        => self::rentec_court_entries( $outcome['entries'], $court_ids ),
 				),
 				self::rentec_rent_part( $dated )
 			);
@@ -3418,6 +3434,39 @@ class AJCore_RA_Rentec {
 
 	private function rentec_is_late_fee( array $entry ) {
 		return (bool) preg_match( '/\blate\b/i', ( $entry['description'] ?? '' ) . ' ' . ( $entry['memo'] ?? '' ) . ' ' . ( $entry['invoice_description'] ?? '' ) );
+	}
+
+	/**
+	 * Court cost charges and their payments on one tenant's ledger: transactions with "COURT #<file number>" in any text
+	 * (Memo, Ref #…) or with one of the given IDs. `cleared` is the first day, on or after the entry, the tenant owed nothing:
+	 * a payment without the number still pays the charge once the whole balance is paid.
+	 *
+	 * @param array $entries Ledger rows as Rentec sends them (charges negative).
+	 * @param array $ids     transaction_id => true.
+	 */
+	private static function rentec_court_entries( array $entries, array $ids ) {
+		$entries = array_values( array_filter( $entries, 'is_array' ) );
+		usort( $entries, static function ( $a, $b ) {
+			return strcmp( (string) ( $a['transaction_time'] ?? '' ), (string) ( $b['transaction_time'] ?? '' ) );
+		} );
+		$owed  = 0.0;
+		$found = array();
+		foreach ( $entries as $entry ) {
+			$amount = (float) ( $entry['amount'] ?? 0 );
+			$date   = substr( (string) ( $entry['transaction_time'] ?? '' ), 0, 10 );
+			$id     = absint( $entry['transaction_id'] ?? 0 );
+			$owed  -= $amount;
+			$ref    = preg_match( '/\bCOURT\s*#\s*([A-Z0-9][A-Z0-9-]*)/i', implode( "\n", array_filter( $entry, 'is_string' ) ), $m ) ? strtoupper( rtrim( $m[1], '-' ) ) : '';
+			if ( '' !== $ref || isset( $ids[ $id ] ) ) {
+				$found[] = array( 'id' => $id, 'ref' => $ref, 'amount' => round( $amount, 2 ), 'date' => $date, 'cleared' => '' );
+			}
+			if ( $owed <= 0.01 ) {
+				foreach ( $found as $index => $item ) {
+					$found[ $index ]['cleared'] = '' !== $item['cleared'] ? $item['cleared'] : $date;
+				}
+			}
+		}
+		return $found;
 	}
 
 	/**
