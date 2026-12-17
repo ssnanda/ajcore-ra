@@ -126,6 +126,7 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 65. [x] Tenants: the Total Owed filter takes an amount (1000 = that or more, >1000, <500, 1000-2000), in AJOps and wp-admin (2026-12-17, untested).
 66. [x] Eviction (AJOps): full address above every case, Property dropdown gone (kept under "Property" only when Rentec does not say which one); file names, addresses and court forms take the apartment ("304-1A") from the Rentec unit nickname (2026-12-17, untested).
 67. [x] Eviction (AJOps): warns when two cases have the same file number; SCRA needs SSN or DOB, not both; court forms drop characters a PDF cannot print, and a form that fails says why (2026-12-17, untested).
+68. [x] Eviction (AJOps): court costs per case, charged at closing: filing $126, summons $30 per defendant, 5% of rent once filed or 10% instead after judgment, writ $25 + $30 sheriff; each line can be typed over, and closed cases not charged show in red. Recorded in AJOps only: Rentec's API cannot create the charge (2026-12-17, untested).
 
 ## CMRA: one mailbox record
 
