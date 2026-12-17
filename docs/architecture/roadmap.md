@@ -117,6 +117,11 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 
 44. [x] Tenants, same in AJOps and wp-admin: group checkboxes (Residential, UPOS, UPOS_VO, SCPB…), Active tenants only, full address with unit, Overdue rent / Any balance / All tenants, checkboxes, Rent Overdue and Last Notice columns. Ledgers are read only on a click, for the chosen group (2026-12-16, untested).
 45. [x] Send Late Rent Notice: details, then a preview of every email and PDF, then Send; Demand for Possession PDF from sandip@intlord.com, Cc dyuti@intlord.com; the balance is read again before sending. Sent by hand for now (2026-12-16, untested).
+59. [x] Overdue rent view and Rent Overdue column removed from Tenants (AJOps and wp-admin): Behind decides who to file on. Send Late Rent Notice reads the ticked tenants' ledgers itself and skips anyone not overdue that day (2026-12-16, untested).
+60. [x] Rentec > Messages screen removed (AJOps and wp-admin), with its sync and unread count: not used, and Rentec's API only records messages, it cannot send them (2026-12-16, untested).
+61. [x] Rentec > Files dashboard (AJOps and wp-admin): files by tenant, property, vendor, transaction and work order, and by category (from the name, or the Lease/Insurance/Notice mark); click a person for theirs, a file for its details, download, upload by name. Rentec lists only the newest 100 files per account, so the sync reads each tenant's, property's, vendor's and work order's list and 10 years of bank transactions a few at a time (`file_lists`) (2026-12-16, untested).
+62. [x] WS Rentec menu: items with a red number first, the largest on top (2026-12-16, untested).
+63. [x] Late rent notices: one email per tenant and a separate copy to dyuti@, so Logs counts each person's opens; the PDF is saved on the main tenant in Rentec and marked as their current Notice. Viewing an email in Logs no longer counts as an open (2026-12-16, untested).
 
 ## CMRA: one mailbox record
 

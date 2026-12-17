@@ -3,7 +3,8 @@
  * Late rent notice (Demand for Possession) to residential tenants, sent by staff from AJOps → Tenants.
  *
  * AJOps sends one request per household after staff review it. The notice is a PDF with the owner's wording
- * ("demand for possession notice.pdf", 2026-12-16), attached to a short email from sandip@ with a copy to dyuti@.
+ * ("demand for possession notice.pdf", 2026-12-16), attached to a short email from sandip@. Each tenant and dyuti@ get their
+ * own email, so the Email Log shows who opened it and how often. The PDF is kept in Rentec as the tenant's current notice.
  * The balance is read from Rentec again before anything is sent, so a tenant who just paid is not served.
  *
  *   POST /ops/rentec/tenants/{id}/late-notice   preview=1 returns the PDF only
@@ -17,7 +18,7 @@ class AJCore_RA_Late_Notice {
 
 	const FROM = 'sandip@intlord.com';
 	const NAME = 'Sandip Nanda';
-	const CC   = 'dyuti@intlord.com';
+	const COPY = 'dyuti@intlord.com';
 
 	/** Last notice per tenant: [ account => [ renter_id => [ sent, by, to, amount, surrender_by ] ] ]. The Email Log has every one. */
 	const OPTION = 'ajcore_ra_late_notices';
@@ -95,7 +96,7 @@ class AJCore_RA_Late_Notice {
 		}
 		if ( abs( $owed - (float) $request->get_param( 'balance' ) ) > 0.01 ) {
 			/* translators: %s: amount */
-			return new WP_Error( 'ajcore_late_notice_changed', sprintf( __( 'Not sent: the balance is now $%s. Use Check again on the Tenants list first.', 'ajcore-ra' ), number_format( $owed, 2 ) ), array( 'status' => 409 ) );
+			return new WP_Error( 'ajcore_late_notice_changed', sprintf( __( 'Not sent: the balance is now $%s. Close this and click Send Late Rent Notice again.', 'ajcore-ra' ), number_format( $owed, 2 ) ), array( 'status' => 409 ) );
 		}
 		$pdf = self::pdf( $notice );
 		if ( is_wp_error( $pdf ) ) {
@@ -110,10 +111,21 @@ class AJCore_RA_Late_Notice {
 		$all  = get_option( self::OPTION, array() );
 		$all  = is_array( $all ) ? $all : array();
 		foreach ( $renters as $renter ) {
-			$all[ $account ][ $renter ] = array( 'sent' => current_time( 'mysql' ), 'by' => $user && $user->exists() ? $user->display_name : '', 'to' => implode( ', ', $to ), 'amount' => $notice['amount'], 'surrender_by' => $notice['by'] );
+			$all[ $account ][ $renter ] = array( 'sent' => current_time( 'mysql' ), 'by' => $user && $user->exists() ? $user->display_name : '', 'to' => implode( ', ', $sent['sent'] ), 'amount' => $notice['amount'], 'surrender_by' => $notice['by'] );
 		}
 		update_option( self::OPTION, $all, false );
-		return rest_ensure_response( array( 'success' => true, 'sent' => $to, 'date' => $notice['date'] ) );
+		// The notice is out: from here on a problem is reported, never an error that would have it sent twice.
+		$failed = array_values( array_diff( $to, $sent['sent'] ) );
+		$warn   = $failed ? array( 'Not sent to ' . implode( ', ', $failed ) . ': ' . $sent['reason'] ) : array();
+		if ( ! $sent['copy'] ) {
+			$warn[] = 'The copy to ' . self::COPY . ' was not sent.';
+		}
+		// The name Files folds under the newest one. Once, on the main tenant: Rentec keeps identical files only once.
+		$saved = AJCore_RA_Rentec::instance()->save_current_notice( $account, absint( $request->get_param( 'id' ) ), 'Late Rent Demand for Possession ' . $notice['date'] . '.pdf', $pdf );
+		if ( is_wp_error( $saved ) ) {
+			$warn[] = 'The copy was not saved in Files: ' . $saved->get_error_message();
+		}
+		return rest_ensure_response( array( 'success' => true, 'sent' => $sent['sent'], 'date' => $notice['date'], 'warning' => implode( ' ', $warn ) ) );
 	}
 
 	/** What the household owes by its dated ledgers right now. @return float|WP_Error */
@@ -205,7 +217,7 @@ class AJCore_RA_Late_Notice {
 		);
 	}
 
-	/** @return true|WP_Error */
+	/** One email each. @return array{sent:string[],copy:bool,reason:string}|WP_Error when no tenant got it */
 	private static function mail( array $to, array $n, $pdf ) {
 		$dir  = trailingslashit( get_temp_dir() ) . 'ajcore-ra-notice-' . wp_generate_password( 12, false, false );
 		$file = $dir . '/Demand for Possession ' . $n['date'] . '.pdf'; // the name the tenant sees
@@ -217,13 +229,14 @@ class AJCore_RA_Late_Notice {
 		$html    = '<div style="max-width:560px;font:16px/1.5 Arial,Helvetica,sans-serif;color:#1f2937">' . implode( '', array_map( static function ( $line ) {
 			return '<p style="margin:0 0 14px">' . nl2br( esc_html( $line ) ) . '</p>';
 		}, $lines ) ) . '</div>';
-		$headers = array( 'Content-Type: text/html; charset=UTF-8', 'Reply-To: ' . self::NAME . ' <' . self::FROM . '>', 'Cc: ' . self::CC );
+		$headers = array( 'Content-Type: text/html; charset=UTF-8', 'Reply-To: ' . self::NAME . ' <' . self::FROM . '>' );
 		$reason  = '';
 		$capture = static function ( $error ) use ( &$reason ) {
 			$reason = function_exists( 'ajcore_mail_error_detail' ) ? ajcore_mail_error_detail( $error ) : ( is_wp_error( $error ) ? $error->get_error_message() : '' );
 		};
-		$plain   = static function ( $phpmailer ) use ( $lines ) {
-			$phpmailer->AltBody = implode( "\n\n", $lines );
+		$note    = '';
+		$plain   = static function ( $phpmailer ) use ( $lines, &$note ) {
+			$phpmailer->AltBody = ( '' !== $note ? $note . "\n\n" : '' ) . implode( "\n\n", $lines );
 		};
 		$kit = null;
 		if ( class_exists( 'AJForms_Admin' ) ) {
@@ -233,12 +246,23 @@ class AJCore_RA_Late_Notice {
 		add_action( 'wp_mail_failed', $capture, 5 );
 		add_action( 'phpmailer_init', $plain, 5 );
 		// Same mail profile as the vendor emails, which also go out as @intlord.com.
-		$sent = $kit && $kit['send']( $to, $subject, $html, $headers, self::FROM, self::NAME, AJCore_RA_Rentec::vendor_mail_profile(), array( $file ) );
+		$send = static function ( $address, $subject, $html ) use ( $kit, $headers, $file ) {
+			return $kit && $kit['send']( array( $address ), $subject, $html, $headers, self::FROM, self::NAME, AJCore_RA_Rentec::vendor_mail_profile(), array( $file ) );
+		};
+		$sent = array();
+		foreach ( $to as $address ) {
+			if ( $send( $address, $subject, $html ) ) {
+				$sent[] = $address;
+			}
+		}
+		$why  = '' !== $reason ? wp_strip_all_tags( $reason ) : __( 'no reason given', 'ajcore-ra' );
+		$note = 'Copy of the notice sent to ' . implode( ', ', $sent ) . '.';
+		$copy = $sent && $send( self::COPY, 'Copy: ' . $subject, '<p style="font:14px Arial,Helvetica,sans-serif;color:#6b7280">' . esc_html( $note ) . '</p>' . $html );
 		remove_action( 'wp_mail_failed', $capture, 5 );
 		remove_action( 'phpmailer_init', $plain, 5 );
 		wp_delete_file( $file );
 		@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
 		/* translators: 1: sender address, 2: the mail provider's reason */
-		return $sent ? true : new WP_Error( 'ajcore_late_notice_mail', sprintf( __( 'Not sent from %1$s. %2$s', 'ajcore-ra' ), self::FROM, '' !== $reason ? wp_strip_all_tags( $reason ) : __( 'no reason given', 'ajcore-ra' ) ), array( 'status' => 424 ) );
+		return $sent ? array( 'sent' => $sent, 'copy' => (bool) $copy, 'reason' => $why ) : new WP_Error( 'ajcore_late_notice_mail', sprintf( __( 'Not sent from %1$s. %2$s', 'ajcore-ra' ), self::FROM, $why ), array( 'status' => 424 ) );
 	}
 }

@@ -13,10 +13,12 @@
 		schema: null, counts: {}, resource: 'work_orders', accounts: [], configured: [], selected: [],
 		rows: [], total: 0, loading: false, error: '', statuses: {}, search: '', sortField: '', sortDir: 'asc',
 		page: 1, pageSize: 25, expanded: null, sync: null, syncProgress: null, syncError: '', noteOpen: null,
-		// Tenants: view overdue | owes | all; groups = ticked ones, null until someone picks (Residential); checks = ledger results by tenantKey.
-		view: 'owes', groups: null, activeOnly: true, checks: {}, checkedAt: 0, checking: null, checkError: '', picked: {},
+		// Tenants: view owes | all; groups = ticked ones, null until someone picks (Residential); checking = ledgers being read for a late notice.
+		view: 'owes', groups: null, activeOnly: true, checking: null, checkError: '', picked: {},
 		// cases = where each eviction case stands, sent by AJOps; null until it has. caseFilter = the dashboard number picked. colFilters = text under a column's name.
 		cases: null, casesError: '', caseFilter: 'all', colFilters: {},
+		// Files: what is picked on its dashboard (all | level | holder | category), the search sent to Rentec's lists, and how many lists were read.
+		file: fileHome(), fileQ: '', fileIndex: null, fileAll: false,
 		// Leases: the count picked (soon | later | ongoing | all) and suite | residential | all.
 		leaseView: 'soon', leaseType: 'all', leaseError: '', leaseWeb: {}, leaseDue: { suite: 90, residential: 60 }
 	};
@@ -49,7 +51,7 @@
 		if (typeof v === 'boolean') { return v ? 'Yes' : 'No'; }
 		if (field === 'bytes' && !isNaN(Number(v))) { return Number(v) > 1048576 ? (Number(v) / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(Number(v) / 1024)) + ' KB'; }
 		if (field === 'amount' && !isNaN(Number(v))) { return Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-		if (['balance', '_rent_owed', '_amount_owed', 'monthly_rent', 'security_dep', 'application_fee', 'cost'].indexOf(field) > -1 && !isNaN(Number(v))) { return Number(v).toLocaleString('en-US', { style: 'currency', currency: 'USD' }); }
+		if (['balance', '_amount_owed', 'monthly_rent', 'security_dep', 'application_fee', 'cost'].indexOf(field) > -1 && !isNaN(Number(v))) { return Number(v).toLocaleString('en-US', { style: 'currency', currency: 'USD' }); }
 		if (field === 'status') {
 			var st = (state.schema.work_order_statuses || []).filter(function (s) { return s[0] === v; })[0];
 			if (st) { return st[1]; }
@@ -86,6 +88,7 @@
 			var params = { account: acct, resource: def.fetch };
 			if (state.resource === 'work_orders') { params.statuses = Object.keys(state.statuses).filter(function (k) { return state.statuses[k]; }).join(','); }
 			if (refresh) { params.refresh = '1'; }
+			if (def.key === 'files') { params.q = state.fileQ; }
 			return api('', { params: params });
 		})).then(function (results) {
 			if (turn !== load.turn) { return; }
@@ -96,8 +99,9 @@
 				state.selected = state.configured.length ? state.configured : ['1'];
 				if (state.configured.length > 1) { return load(refresh); }
 			}
-			state.rows = []; state.total = 0;
+			state.rows = []; state.total = 0; state.fileIndex = null;
 			results.forEach(function (res) {
+				if (res.file_index) { state.fileIndex = state.fileIndex || { done: 0, total: 0 }; state.fileIndex.done += res.file_index.done; state.fileIndex.total += res.file_index.total; }
 				state.total += res.total || 0;
 				(res.rows || []).forEach(function (row) {
 					row._rentec_account = res.account;
@@ -152,6 +156,8 @@
 		var def = resDef(state.resource), rows = state.rows.slice();
 		if (def.filter === 'work_order_statuses') {
 			rows = rows.filter(function (r) { return state.statuses[canonicalStatus(r.status)]; });
+		} else if (def.key === 'files') {
+			rows = rows.filter(function (r) { return inFileView(r, state.file); });
 		} else if (def.filter === 'tenants') {
 			var ticked = activeGroups(), q = state.search.trim().toLowerCase();
 			var groups = byHousehold(rows.filter(function (r) { return isActive(r) && inGroups(r, ticked); })).filter(function (m) { return listed(m, state.caseFilter); });
@@ -164,16 +170,11 @@
 					});
 				});
 			}
-			if (state.view === 'overdue') {
-				// Owing only late fees or other charges is not overdue rent.
-				groups = groups.filter(function (m) { return m.some(function (r) { var c = state.checks[tenantKey(r)]; return c && c.overdue && (c.rent == null || c.rent > 0) && isBehind(r); }); });
-			}
 			rows = groups.map(function (m) {
 				// The one Rentec keeps the balance on comes first.
 				m = m.slice().sort(function (a, b) { return owedBy(b) - owedBy(a); });
-				var rents = m.map(function (r) { return state.checks[tenantKey(r)]; }).filter(function (c) { return c && c.overdue && c.rent != null; }), line = Object.assign({}, m[0], { _members: m });
+				var line = Object.assign({}, m[0], { _members: m });
 				line._case = caseLine(line);
-				line._rent_owed = rents.length ? rents.reduce(function (n, c) { return n + c.rent; }, 0) : null;
 				line._amount_owed = m.reduce(function (n, r) { return n + owedBy(r); }, 0);
 				line._last_notice = m.map(function (r) { return r._last_notice || ''; }).sort().pop();
 				line._property_label = m.map(function (r) {
@@ -195,11 +196,11 @@
 
 	// ── tenants: groups, ledger check, late rent notice ──
 	// AJOps has the same controls and dialog (RentecWorkspace.tsx, LateNoticeModal.tsx): change both together.
-	var TENANT_KEY = 'ajra:rentec:tenants:v1', TENANT_MAX_AGE = 30 * 60 * 1000;
+	var TENANT_KEY = 'ajra:rentec:tenants:v2';
 	function tenantKey(r) { return r._rentec_account + ':' + Number(r.renter_id); }
 	/** A residential tenant who owes less than this is not listed as behind. Same as AJOps (tenantCases.ts). */
 	var MIN_RESIDENTIAL = 400;
-	function owedBy(r) { var c = state.checks[tenantKey(r)]; return Math.max(0, -(c ? c.balance : Number(r.balance || 0))); }
+	function owedBy(r) { return Math.max(0, -Number(r.balance || 0)); }
 	function isBehind(r) { var owed = owedBy(r); return owed > 0 && (r._group !== 'Residential' || owed >= MIN_RESIDENTIAL); }
 	function isActive(r) { return !state.activeOnly || r._active !== false; }
 	function inGroups(r, groups) { return !r._group || groups.indexOf(r._group) > -1; }
@@ -208,7 +209,7 @@
 	function columnsOf(def) {
 		if (def.filter !== 'tenants') { return def.columns; }
 		var out = {};
-		Object.keys(def.columns).forEach(function (f) { if (f === '_rent_owed') { out._case = 'Status'; } out[f] = def.columns[f]; });
+		Object.keys(def.columns).forEach(function (f) { if (f === '_amount_owed') { out._case = 'Status'; } out[f] = def.columns[f]; });
 		return out;
 	}
 	/** Columns with a line for each person in the household; the other columns are about the household. */
@@ -312,34 +313,24 @@
 		return state.groups || (names.indexOf('Residential') > -1 ? ['Residential'] : names);
 	}
 	function saveTenants() {
-		try { window.sessionStorage.setItem(TENANT_KEY, JSON.stringify({ view: state.view, groups: state.groups, activeOnly: state.activeOnly, checks: state.checks, checkedAt: state.checkedAt })); } catch (er) {}
+		try { window.sessionStorage.setItem(TENANT_KEY, JSON.stringify({ view: state.view, groups: state.groups, activeOnly: state.activeOnly })); } catch (er) {}
 	}
 	(function restoreTenants() {
 		try {
 			var s = JSON.parse(window.sessionStorage.getItem(TENANT_KEY) || 'null');
 			if (!s) { return; }
 			state.view = s.view || 'owes'; state.groups = s.groups || null; state.activeOnly = s.activeOnly !== false;
-			if (s.checkedAt && Date.now() - s.checkedAt <= TENANT_MAX_AGE) { state.checks = s.checks || {}; state.checkedAt = s.checkedAt; }
-			// Old check: Rentec is only asked again on a click, so come back to the list that needs no check.
-			else if (state.view === 'overdue') { state.view = 'owes'; }
 		} catch (er) {}
 	})();
 	// A check goes on while another tab is open; that tab must not be redrawn under someone typing a note.
 	function renderTenants() { if (resDef(state.resource).filter === 'tenants') { render(); } }
-	/** Reads the ledgers (live Rentec, 25 tenants per 30 seconds and account) of the ticked groups' tenants that owe; only unchecked ones unless `again`. */
-	function checkLedgers(again) {
+	/** Late notices: the amount must be what is owed today, so the ticked tenants' ledgers are read (live Rentec, 25 per 30 seconds and account) before the dialog opens. */
+	function prepareNotices() {
 		if (state.checking) { return; }
-		var ticked = activeGroups(), byAccount = {}, total = 0, done = 0;
-		state.rows.forEach(function (r) {
-			if (isBehind(r) && Number(r.renter_id) && isActive(r) && inGroups(r, ticked) && (again || !state.checks[tenantKey(r)])) {
-				(byAccount[r._rentec_account] = byAccount[r._rentec_account] || []).push(Number(r.renter_id)); total++;
-			}
-		});
-		state.checkError = '';
-		if (!total) { render(); return; }
-		// Start over, so the time shown holds for every balance kept.
-		if (again) { state.checks = {}; state.checkedAt = 0; }
-		state.checking = { done: 0, total: total }; render();
+		var byAccount = {}, checks = {}, total = 0;
+		var lines = pickedRows().map(function (r) { return { row: r, owing: membersOf(r).filter(function (m) { return Number(m.renter_id) && isBehind(m); }) }; });
+		lines.forEach(function (l) { l.owing.forEach(function (r) { (byAccount[r._rentec_account] = byAccount[r._rentec_account] || []).push(Number(r.renter_id)); total++; }); });
+		state.checkError = ''; state.checking = { done: 0, total: total }; render();
 		Object.keys(byAccount).reduce(function (before, account) {
 			return before.then(function () {
 				var pending = byAccount[account], left = Math.ceil(pending.length / 25) + 7;
@@ -347,24 +338,30 @@
 					left--;
 					return api('/tenants/overdue', { method: 'POST', json: { account: account, renter_ids: pending.splice(0, 25) } }).then(function (b) {
 						(b.results || []).forEach(function (x) {
-							state.checks[account + ':' + x.renter_id] = { balance: x.true_balance, overdue: x.overdue, rent: x.rent_balance, late: x.late_fee_total || 0, other: x.other_charges || 0 };
-							done++;
+							checks[account + ':' + x.renter_id] = { balance: x.true_balance, overdue: x.overdue, rent: x.rent_balance, late: x.late_fee_total || 0, other: x.other_charges || 0 };
 						});
 						Array.prototype.push.apply(pending, b.retryable || []);
-						state.checking.done = done; renderTenants();
+						state.checking.done = Object.keys(checks).length; renderTenants();
 						if (pending.length && left > 0) { return new Promise(function (go) { window.setTimeout(go, 30000); }).then(next); }
 					});
 				})();
 			});
 		}, Promise.resolve()).then(function () {
-			if (done < total) { state.checkError = (total - done) + ' could not be checked.'; }
-			state.checkedAt = state.checkedAt || Date.now();
-		}).catch(function (e) { state.checkError = e.message; }).then(function () { state.checking = null; saveTenants(); renderTenants(); });
+			// A household read only in part would get the wrong amount.
+			var unread = lines.filter(function (l) { return l.owing.some(function (r) { return !checks[tenantKey(r)]; }); });
+			var ready = lines.filter(function (l) { return unread.indexOf(l) < 0 && l.owing.some(function (r) { return checks[tenantKey(r)].overdue; }); });
+			var paid = lines.filter(function (l) { return unread.indexOf(l) < 0 && ready.indexOf(l) < 0; });
+			function names(list) { return list.map(function (l) { return personName(l.row); }).join(', '); }
+			state.checkError = [paid.length ? 'No notice, not overdue today: ' + names(paid) + '.' : '', unread.length ? 'Could not be checked: ' + names(unread) + '.' : ''].filter(Boolean).join(' ');
+			return ready.length ? noticeHouseholds(ready.map(function (l) { return l.row; }), checks) : null;
+		}).catch(function (e) { state.checkError = e.message; return null; }).then(function (items) {
+			state.checking = null; renderTenants();
+			if (items && resDef(state.resource).filter === 'tenants') { openNotices(items); }
+		});
 	}
 	/** After a view or group change. */
 	function showTenants() {
-		state.page = 1; saveTenants();
-		if (state.view === 'overdue') { checkLedgers(); } else { render(); }
+		state.page = 1; saveTenants(); render();
 	}
 	/** A ticked row hidden by a filter is never acted on. */
 	function pickedRows() { return visibleRows().filter(function (r) { return state.picked[homeKey(r)]; }); }
@@ -376,38 +373,30 @@
 			}).join('');
 		}
 		html += '<label class="ajra-label ajra-right" title="Off also lists tenants who moved out"><input type="checkbox" id="ajra-active"' + off + (state.activeOnly ? ' checked' : '') + '> Active tenants only</label></div><div class="ajra-line"><span class="button-group">' +
-			[['overdue', 'Overdue rent'], ['owes', 'Behind'], ['all', 'All tenants']].map(function (v) {
+			[['owes', 'Behind'], ['all', 'All tenants']].map(function (v) {
 				return '<button type="button" class="button' + (state.view === v[0] ? ' button-primary' : '') + '" data-view="' + v[0] + '"' + (v[0] === 'all' ? '' : ' title="Residential from $' + MIN_RESIDENTIAL + '"') + ' aria-pressed="' + (state.view === v[0]) + '"' + (state.checking || state.loading ? ' disabled' : '') + '>' + v[1] + '</button>';
 			}).join('') + '</span><input type="search" id="ajra-search" aria-label="Search tenants" placeholder="Name, email, phone, property…" value="' + esc(state.search) + '">';
 		if (state.checking) { html += '<span class="description">Checking ledgers · ' + state.checking.done + '/' + state.checking.total + '</span>'; }
-		else if (state.view === 'overdue') {
-			if (state.checkedAt) { html += '<span class="description">' + visibleRows().length + ' overdue · checked ' + new Date(state.checkedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) + '</span>'; }
-			html += '<button type="button" class="button-link" id="ajra-recheck">Check again</button>';
-		}
 		if (state.checkError) { html += '<span role="alert" class="ajra-bad">' + esc(state.checkError) + '</span>'; }
 		return html + '</div></div>';
 	}
 	function tenantActions() {
 		var rows = pickedRows();
 		if (!rows.length) { return ''; }
-		// Only balances read from the ledger can go on a notice: everyone behind in each ticked household is checked, and someone is overdue.
-		var unread = rows.some(function (r) {
-			return !membersOf(r).some(function (m) { var c = state.checks[tenantKey(m)]; return c && c.overdue; }) || membersOf(r).some(function (m) { return isBehind(m) && !state.checks[tenantKey(m)]; });
-		});
-		return '<strong>' + rows.length + ' selected</strong><a class="button button-primary" href="' + esc(cfg.ops) + '/rentec?resource=tenants" target="_blank" rel="noopener" title="Cases are kept in AJOps">Update status ↗</a><button type="button" class="button button-primary" id="ajra-notice"' + (unread || state.checking ? ' disabled' : '') + (unread ? ' title="Pick tenants from Overdue rent"' : '') + '>Send Late Rent Notice</button><button type="button" class="button-link" id="ajra-unpick">Clear</button>';
+		return '<strong>' + rows.length + ' selected</strong><a class="button button-primary" href="' + esc(cfg.ops) + '/rentec?resource=tenants" target="_blank" rel="noopener" title="Cases are kept in AJOps">Update status ↗</a><button type="button" class="button button-primary" id="ajra-notice"' + (state.checking ? ' disabled' : '') + '>' + (state.checking ? 'Checking balances…' : 'Send Late Rent Notice') + '</button><button type="button" class="button-link" id="ajra-unpick">Clear</button>';
 	}
-	/** The ticked tenants as households: one notice names and emails everyone Rentec links together. */
-	function pickedHouseholds() {
+	/** Lines of the list as households: one notice names and emails everyone Rentec links together. `checks`: their ledger balances by tenantKey. */
+	function noticeHouseholds(lines, checks) {
 		var rows = state.rows.filter(function (r) { return Number(r.renter_id); }), primary = {}, homes = [];
 		function unique(list) { return list.map(function (v) { return String(v || '').trim(); }).filter(function (v, i, all) { return v && all.indexOf(v) === i; }); }
 		rows.forEach(function (r) { (Array.isArray(r.subtenants) ? r.subtenants : []).forEach(function (id) { primary[r._rentec_account + ':' + Number(id)] = tenantKey(r); }); });
 		function homeOf(r) { return Number(r.subtenant_of) ? r._rentec_account + ':' + Number(r.subtenant_of) : (primary[tenantKey(r)] || tenantKey(r)); }
 		// Two leases at one property are one line on the screen but get a notice each.
-		pickedRows().reduce(function (all, r) { return all.concat(membersOf(r)); }, []).filter(function (r) { var c = state.checks[tenantKey(r)]; return c && c.overdue; }).forEach(function (r) { if (homes.indexOf(homeOf(r)) < 0) { homes.push(homeOf(r)); } });
+		lines.reduce(function (all, r) { return all.concat(membersOf(r)); }, []).filter(function (r) { var c = checks[tenantKey(r)]; return c && c.overdue; }).forEach(function (r) { if (homes.indexOf(homeOf(r)) < 0) { homes.push(homeOf(r)); } });
 		return homes.map(function (home) {
 			var members = rows.filter(function (r) { return homeOf(r) === home; }).sort(function (a, b) { return (tenantKey(b) === home) - (tenantKey(a) === home); });
-			var owing = members.filter(function (r) { var c = state.checks[tenantKey(r)]; return c && c.overdue; });
-			function sum(k) { return owing.reduce(function (n, r) { return n + Number(state.checks[tenantKey(r)][k] || 0); }, 0); }
+			var owing = members.filter(function (r) { var c = checks[tenantKey(r)]; return c && c.overdue; });
+			function sum(k) { return owing.reduce(function (n, r) { return n + Number(checks[tenantKey(r)][k] || 0); }, 0); }
 			var balance = Math.round(-sum('balance') * 100) / 100;
 			return {
 				account: members[0]._rentec_account, id: Number(members[0].renter_id),
@@ -423,9 +412,9 @@
 		});
 	}
 	/** Check the details, preview every notice, then email them: Send exists only on the preview step. */
-	function openNotices() {
+	function openNotices(items) {
 		var now = new Date(), iso = function (d) { return d.toLocaleDateString('sv-SE'); }, todayIso = iso(now);
-		var items = pickedHouseholds(), step = 'edit', running = false, closed = false, urls = [], sent = 0;
+		var step = 'edit', running = false, closed = false, urls = [], sent = 0;
 		// Possession by the 15th: this month's, or next month's once that has come.
 		var by = iso(new Date(now.getFullYear(), now.getMonth() + (now.getDate() < 15 ? 0 : 1), 15)), landlord = 'NANDA AND COMPANY, LLC';
 		// Already served this month: left for staff to tick again on purpose.
@@ -452,11 +441,11 @@
 		}
 		/** Status line of a previewed notice; the PDF beside it is left alone, so it does not reload. */
 		function status(it) {
-			return it.state === 'done' ? '<strong class="ajra-ok">✓ Sent</strong>' : (it.state === 'sending' ? 'Sending…' : (it.message ? '<span role="alert" class="ajra-bad">' + esc(it.message) + '</span>' : (it.preview ? '' : 'Loading preview…')));
+			return it.state === 'done' ? '<strong class="ajra-ok">✓ Sent</strong>' + (it.message ? ' <span role="alert" class="ajra-bad">' + esc(it.message) + '</span>' : '') : (it.state === 'sending' ? 'Sending…' : (it.message ? '<span role="alert" class="ajra-bad">' + esc(it.message) + '</span>' : (it.preview ? '' : 'Loading preview…')));
 		}
 		function foot() {
 			var edit = step === 'edit', n = edit ? queue().length : ready().length, dated = by > todayIso && landlord.trim();
-			d.querySelector('.ajra-nfoot').innerHTML = '<span class="ajra-ok">' + (sent ? sent + ' sent. Copies are in the Email Log.' : '') + '</span><button type="button" class="button" data-nclose' + (running ? ' disabled' : '') + '>' + (sent ? 'Close' : 'Cancel') + '</button>' +
+			d.querySelector('.ajra-nfoot').innerHTML = '<span class="ajra-ok">' + (sent ? sent + ' sent. Opens are counted in the Email Log; the PDF is in Files.' : '') + '</span><button type="button" class="button" data-nclose' + (running ? ' disabled' : '') + '>' + (sent ? 'Close' : 'Cancel') + '</button>' +
 				(edit ? '<button type="button" class="button button-primary" data-npreview' + (n && dated ? '' : ' disabled') + '>Preview ' + count(n) + '</button>'
 					: '<button type="button" class="button" data-nback' + (running ? ' disabled' : '') + '>Back</button><button type="button" class="button button-primary" data-nsend' + (running || !n ? ' disabled' : '') + '>' + (running ? 'Working…' : 'Send ' + count(n)) + '</button>');
 			if (edit) {
@@ -465,7 +454,7 @@
 			}
 		}
 		function draw() {
-			d.innerHTML = '<div class="ajra-dialog-in"><div class="ajra-dialog-head"><h2>Late Rent Notice · ' + (step === 'edit' ? 'Details' : 'Preview') + '</h2><span class="description">From sandip@intlord.com · Cc dyuti@intlord.com</span></div>' +
+			d.innerHTML = '<div class="ajra-dialog-in"><div class="ajra-dialog-head"><h2>Late Rent Notice · ' + (step === 'edit' ? 'Details' : 'Preview') + '</h2><span class="description">From sandip@intlord.com · Copy to dyuti@intlord.com</span></div>' +
 				(step === 'edit'
 					? '<div class="ajra-nline"><label>Surrender by <input type="date" data-nby min="' + todayIso + '" value="' + esc(by) + '"></label><label>Signed <input type="text" data-nsigned class="regular-text" value="' + esc(landlord) + '"></label><span class="ajra-ndate ajra-bad"></span></div>' + items.map(editRow).join('')
 					: queue().map(function (it) { var i = items.indexOf(it); return '<div class="ajra-notice"><div class="ajra-nline"><strong>' + esc(it.names) + '</strong><span>To ' + esc(it.to) + '</span><span data-status="' + i + '">' + status(it) + '</span></div><div data-preview="' + i + '"></div></div>'; }).join('')) +
@@ -499,7 +488,7 @@
 			each(ready(), function (it) {
 				it.state = 'sending'; it.message = ''; update(it);
 				return post(it, false).then(function (b) {
-					it.state = 'done'; sent++;
+					it.state = 'done'; it.message = b.warning || ''; sent++;
 					state.rows.forEach(function (r) { if (r._rentec_account === it.account && it.renterIds.indexOf(Number(r.renter_id)) > -1) { r._last_notice = b.date || todayIso; } });
 				}).catch(function (e) { it.state = ''; it.message = e.message; }).then(function () { if (!closed) { update(it); } });
 			});
@@ -529,6 +518,15 @@
 	var STATUS_LABEL = { OpenU: 'Unassigned', OpenA: 'Assigned', Parts: 'Parts on Order', Work: 'In Progress', Finalized: 'Finalized', Closed: 'Closed' };
 	function noteDate(d) { var t = new Date(String(d).replace(' ', 'T')); return isNaN(t) ? String(d || '') : t.toLocaleDateString(); }
 	function cell(def, f, r, i) {
+		if ((def.key === 'files' || def.key === 'insurance') && f === 'filename' && Number(r.file_id)) { return fileLink(r); }
+		if ((def.key === 'files' || def.key === 'insurance') && f === '_current') {
+			// Only tenant and property files: a transaction's attachment has no lease or insurance of its own. Insurance only unmarks.
+			if (!r._party) { return '—'; }
+			return (def.key === 'files' ? FILE_KINDS : ['Insurance']).map(function (k) {
+				var on = marksOf(r).indexOf(k) > -1;
+				return '<button type="button" class="ajra-mark' + (on ? ' is-on' : '') + '" data-mark="' + k + '" data-i="' + i + '" aria-pressed="' + on + '" title="' + (on ? 'Click to unmark' : 'Mark as the current ' + k.toLowerCase()) + '">' + (on ? '✓ ' : '') + k + '</button>';
+			}).join(' ');
+		}
 		if (def.row_notes && f === 'status') {
 			var k = canonicalStatus(r.status);
 			return '<span class="ajra-st ajra-st-' + esc(k) + '">' + esc(STATUS_LABEL[k] || r.status || '—') + '</span>';
@@ -557,7 +555,9 @@
 	function renderNav() {
 		var nav = document.getElementById('ajra-nav');
 		if (!nav || !state.schema) { return; }
-		nav.innerHTML = state.schema.resources.map(function (r) {
+		// As in AJOps: what needs someone comes first, the largest number on top; the rest keep their order.
+		function urgent(r) { return r.badge && ['work_orders', 'applications', 'leases'].indexOf(r.badge.key) > -1 ? state.counts[r.badge.key] || 0 : 0; }
+		nav.innerHTML = state.schema.resources.slice().sort(function (a, b) { return urgent(b) - urgent(a); }).map(function (r) {
 			var n = r.badge ? state.counts[r.badge.key] : 0;
 			var badge = n > 0 ? ' <span class="ajra-badge" title="' + esc(r.badge.title) + '">' + n + '</span>' : '';
 			return '<button type="button" class="ajra-tab' + (r.key === state.resource ? ' is-active' : '') + '" data-res="' + esc(r.key) + '">' + esc(r.label) + badge + '</button>';
@@ -603,13 +603,76 @@
 		}).join('') + (shown.length ? '' : '<tr><td colspan="10">' + (state.loading ? 'Loading Leases…' : (state.rows.length ? 'No leases here.' : 'No tracked leases.')) + '</td></tr>') + '</tbody></table></div>';
 	}
 
+	// ── files: the same screen as AJOps' RentecFiles.tsx. Change both together. ──
+	// Starts with who the files belong to and what they are; files are listed once something is picked or searched.
+	function fileHome() { return { all: false, level: '', holder: '', category: '' }; }
+	var FILE_KINDS = ['Lease', 'Insurance', 'Notice'];
+	function marksOf(r) { return String(r._current || '').split(', ').filter(Boolean); }
+	function fileLevels() { return [['tenant', 'Tenant', 'Tenants'], ['property', 'Property', 'Properties'], ['vendor', 'Vendor', 'Vendors'], ['transaction', 'Transaction', 'Transactions'], ['work_order', 'Work order', 'Work orders'], ['owner', 'Owner', 'Owners'], ['lead', 'Lead', 'Leads'], ['none', 'Not attached', 'Not attached']]; }
+	function isNamed(level) { return ['tenant', 'property', 'vendor', 'owner'].indexOf(level) > -1; }
+	function levelOf(r) { return r._level || 'none'; }
+	function holderOf(r) { return r._rentec_account + '|' + (r._holder || ''); }
+	/** A monthly demand letter stands for the older ones folded into it. */
+	function fileCount(rows) { return rows.reduce(function (n, r) { return n + 1 + Number(r._older || 0); }, 0); }
+	function inFileView(r, v) { return (!v.level || levelOf(r) === v.level) && (!v.holder || holderOf(r) === v.holder) && (!v.category || r._category === v.category); }
+	function showsHolders() { var v = state.file; return state.resource === 'files' && !state.fileQ && !v.all && !v.holder && !v.category && (v.level === '' || isNamed(v.level)); }
+	function fileLink(r) {
+		var name = r.filename || ('File ' + r.file_id);
+		return '<a href="' + esc(url('/files/' + Number(r.file_id) + '/download', { account: r._rentec_account, _wpnonce: cfg.nonce })) + '" download="' + esc(name) + '" title="Download">↓ ' + esc(name) + '</a>' + (Number(r._older) > 0 ? ' <small>+' + Number(r._older) + ' older</small>' : '');
+	}
+	function pickFiles(v) { state.file = v; state.page = 1; state.fileAll = false; render(); }
+	function fileTiles() {
+		var v = state.file, ready = !state.loading || state.rows.length > 0, byLevel = {}, byCat = {};
+		state.rows.forEach(function (r) {
+			var n = fileCount([r]), c = r._category || 'Other';
+			byLevel[levelOf(r)] = (byLevel[levelOf(r)] || 0) + n;
+			if (inFileView(r, { level: v.level, holder: v.holder, category: '' })) { byCat[c] = (byCat[c] || 0) + n; }
+		});
+		function tile(level, text, n, on) { return '<button type="button" class="ajra-tile' + (on ? ' is-active' : '') + '" data-flevel="' + level + '" aria-pressed="' + !!on + '"><strong>' + (ready ? n : '–') + '</strong><span>' + text + '</span></button>'; }
+		var holder = v.holder ? state.rows.filter(function (r) { return holderOf(r) === v.holder; })[0] : null, idx = state.fileIndex;
+		return '<div class="ajra-tenants"><div class="ajra-tiles">' + tile('all', 'All files', fileCount(state.rows), v.all) + fileLevels().filter(function (l, i) { return i < 4 || byLevel[l[0]]; }).map(function (l) { return tile(l[0], l[2], byLevel[l[0]] || 0, v.level === l[0]); }).join('') + '</div><div class="ajra-line">' +
+			(v.holder ? '<button type="button" class="ajra-mark is-on" data-fback title="Back to the list">← ' + esc(holder ? holder._attached_to : 'Back') + '</button>' : '') +
+			Object.keys(byCat).sort(function (a, b) { return (a === 'Other') - (b === 'Other') || byCat[b] - byCat[a]; }).map(function (c) {
+				return '<button type="button" class="ajra-mark' + (v.category === c ? ' is-on' : '') + '" data-fcat="' + esc(c) + '" aria-pressed="' + (v.category === c) + '">' + esc(c) + ' ' + byCat[c] + '</button>';
+			}).join('') + '<input type="search" id="ajra-fsearch" class="ajra-right" aria-label="Find files" placeholder="File, person or property" value="' + esc(state.fileTyped == null ? state.fileQ : state.fileTyped) + '"></div>' +
+			(idx && idx.done < idx.total ? '<p class="description" title="Rentec gives older files one tenant, property, vendor or bank at a time. Each Rentec Sync reads some.">Still collecting older files: ' + Math.floor(idx.done / idx.total * 100) + '% read. Counts will grow.</p>' : '') + '</div>';
+	}
+	function fileHolders() {
+		var found = {}, keys = [];
+		state.rows.forEach(function (r) { if (isNamed(levelOf(r)) && inFileView(r, state.file)) { var k = holderOf(r); if (!found[k]) { found[k] = []; keys.push(k); } found[k].push(r); } });
+		function newest(k) { return found[k].map(function (r) { return String(r.upload_date || ''); }).sort().pop(); }
+		keys.sort(function (a, b) { return newest(b).localeCompare(newest(a)); });
+		var shown = state.fileAll ? keys : keys.slice(0, 50);
+		return '<div class="ajra-scroll"><table class="widefat striped ajra-table"><thead><tr><th>Name</th><th>Type</th><th>Property</th><th>Files</th><th>Newest</th><th>Current</th></tr></thead><tbody>' + shown.map(function (k) {
+			var files = found[k], r = files[0], marks = files.reduce(function (all, x) { return all.concat(marksOf(x)); }, []).filter(function (m, i, all) { return all.indexOf(m) === i; }), d = new Date(newest(k).slice(0, 10) + 'T12:00:00');
+			return '<tr class="ajra-click" data-fholder="' + esc(k) + '" data-flv="' + esc(levelOf(r)) + '"><td><button type="button" class="button-link">' + esc(r._name) + '</button></td><td>' + esc(fileLevels().filter(function (l) { return l[0] === levelOf(r); })[0][1]) + '</td><td>' + esc(levelOf(r) === 'property' ? '—' : r._property || '—') + '</td><td><strong>' + fileCount(files) + '</strong></td><td>' + (isNaN(d) ? '—' : d.toLocaleDateString('en-US')) + '</td><td>' + (marks.map(function (m) { return '<span class="ajra-mark is-on">✓ ' + esc(m) + '</span>'; }).join(' ') || '—') + '</td></tr>';
+		}).join('') + (shown.length ? '' : '<tr><td colspan="6">' + (state.loading ? 'Loading Files…' : 'No files here.') + '</td></tr>') + '</tbody></table></div>' + (keys.length > shown.length ? '<p><button type="button" class="button" data-fall>Show all ' + keys.length + '</button></p>' : '');
+	}
+	/** Marks or unmarks a file as its tenant's or property's current lease, insurance or notice. */
+	function markFile(r, kind, btn) {
+		var on = marksOf(r).indexOf(kind) < 0;
+		btn.disabled = true;
+		api('/files/current', { method: 'POST', json: { account: r._rentec_account, file_id: Number(r.file_id), kind: kind.toLowerCase(), current: on } }).then(function () {
+			// The mark moves off the tenant's earlier file.
+			state.rows.forEach(function (x) {
+				if (x._rentec_account !== r._rentec_account || x._party !== r._party) { return; }
+				x._current = FILE_KINDS.filter(function (k) { return k === kind ? on && x.file_id === r.file_id : marksOf(x).indexOf(k) > -1; }).join(', ');
+			});
+			if (state.resource === 'insurance') { state.rows = state.rows.filter(function (x) { return marksOf(x).indexOf('Insurance') > -1; }); }
+			render();
+		}).catch(function (e) { btn.disabled = false; window.alert(e.message); });
+	}
+	function openFile(r) {
+		modal('File', '<p>' + fileLink(r) + '</p>' + dl(Object.assign({ belongs_to: r._attached_to, property: r._property, category: r._category, current: r._current }, r), ['filename']));
+	}
+
 	function render() {
 		if (!state.schema) { root.innerHTML = '<p>Loading…</p>'; return; }
 		var def = resDef(state.resource);
 		var html = '<div id="ajra-nav" class="ajra-nav"></div>';
 		if (def.key === 'leases') { root.innerHTML = html + leasesScreen(); renderNav(); return; }
 		var tenants = def.filter === 'tenants', columns = columnsOf(def), rows = visibleRows();
-		var shown = rows.reduce(function (n, r) { return n + membersOf(r).length; }, 0);
+		var shown = def.key === 'files' ? fileCount(rows) : rows.reduce(function (n, r) { return n + membersOf(r).length; }, 0);
 		// Header as in AJOps: the main task on the left, less-used controls on the right.
 		html += '<div class="ajra-card"><div class="ajra-top"><div class="ajra-left">' +
 			(def.create ? '<button type="button" class="button button-primary" data-create="' + esc(def.create) + '">+ ' + esc(state.schema.forms[def.create].title) + '</button>' : '') + (tenants ? tenantActions() : '') + '</div><div class="ajra-side"><div>';
@@ -623,11 +686,13 @@
 			'<span class="description">' + (state.selected.length > 1 ? state.selected.length + ' Rentec accounts' : esc((state.accounts.filter(function (a) { return a.id === state.selected[0]; })[0] || {}).label || '')) + ' · ' + (shown === state.total ? '' : shown + ' of ') + state.total + ' records</span>' +
 			state.accounts.map(function (a) {
 				return '<label><input type="checkbox" data-acct="' + esc(a.id) + '"' + (state.selected.indexOf(a.id) > -1 ? ' checked' : '') + (a.configured ? '' : ' disabled') + '> ' + esc(a.label) + (a.configured ? '' : ' (not configured)') + '</label>';
-			}).join('') + '</div></div></div>' + (tenants ? tenantFilters() : '') + '</div>';
+			}).join('') + '</div></div></div>' + (tenants ? tenantFilters() : (def.key === 'files' ? fileTiles() : '')) + '</div>';
 		if (state.error) { html += '<div class="notice notice-error inline"><p>' + esc(state.error) + '</p></div>'; }
 		if (def.hint) { html += '<div class="notice notice-warning inline"><p>' + esc(def.hint) + '</p></div>'; }
 		if (state.loading && !state.rows.length) {
 			html += '<p class="description">Loading ' + esc(def.label) + ' from Rentec… the first load can take a few seconds; later loads are cached.</p>';
+		} else if (!state.error && showsHolders()) {
+			html += fileHolders();
 		} else if (!state.error) {
 			var pages = Math.max(1, Math.ceil(rows.length / state.pageSize));
 			if (state.page > pages) { state.page = pages; }
@@ -639,7 +704,7 @@
 				return '<th><input type="search" data-colf="' + esc(f) + '" placeholder="Filter" aria-label="Filter ' + esc(columns[f]) + '" value="' + esc(state.colFilters[f] || '') + '"></th>';
 			}).join('') + '</tr></thead><tbody>';
 			if (!rows.length) {
-				html += '<tr><td colspan="' + span + '">' + (state.checking ? 'Checking ledgers…' : (state.rows.length ? 'No rows match these filters.' : 'No records.')) + '</td></tr></tbody></table></div>';
+				html += '<tr><td colspan="' + span + '">' + (state.rows.length ? 'No rows match these filters.' : 'No records.') + '</td></tr></tbody></table></div>';
 			} else {
 				slice.forEach(function (r, i) {
 					html += '<tr data-row="' + i + '" class="' + (def.detail || def.expand ? 'ajra-click' : '') + '">' + (tenants ? '<th class="check-column"><input type="checkbox" data-pick="' + i + '" aria-label="Select ' + esc(membersOf(r).map(personName).join(' and ')) + '"' + (state.picked[homeKey(r)] ? ' checked' : '') + '></th>' : '') + fields.map(function (f) { return '<td>' + cell(def, f, r, i) + '</td>'; }).join('') + '</tr>';
@@ -656,7 +721,7 @@
 			root._slice = slice;
 		}
 		// A redraw (ledger progress, typing) keeps the cursor in the search box or column filter, and the table where it was scrolled.
-		var active = document.activeElement, find = !active || !root.contains(active) ? '' : (active.id === 'ajra-search' ? '#ajra-search' : (active.hasAttribute('data-colf') ? '[data-colf="' + active.getAttribute('data-colf') + '"]' : ''));
+		var active = document.activeElement, find = !active || !root.contains(active) ? '' : (active.id === 'ajra-search' || active.id === 'ajra-fsearch' ? '#' + active.id : (active.hasAttribute('data-colf') ? '[data-colf="' + active.getAttribute('data-colf') + '"]' : ''));
 		var typing = find ? active.selectionStart : 0, old = root.querySelector('.ajra-scroll'), left = old ? old.scrollLeft : 0;
 		root.innerHTML = html;
 		renderNav();
@@ -682,12 +747,20 @@
 		if (tile) {
 			var pick = tile.getAttribute('data-case');
 			state.caseFilter = state.caseFilter === pick ? 'all' : pick;
-			if (state.view === 'overdue') { state.view = 'owes'; }
 			showTenants(); return;
 		}
+		var level = t.closest('[data-flevel]'), cat = t.closest('[data-fcat]'), who = t.closest('[data-fholder]'), mark = t.closest('[data-mark]'), was = state.file;
+		if (level) {
+			level = level.getAttribute('data-flevel');
+			pickFiles(level === 'all' ? Object.assign(fileHome(), { all: !was.all }) : Object.assign(fileHome(), { level: was.level === level && !was.holder ? '' : level })); return;
+		}
+		if (cat) { cat = cat.getAttribute('data-fcat'); pickFiles(Object.assign({}, was, { category: was.category === cat ? '' : cat })); return; }
+		if (who) { pickFiles(Object.assign(fileHome(), { level: who.getAttribute('data-flv'), holder: who.getAttribute('data-fholder') })); return; }
+		if (t.hasAttribute('data-fback')) { pickFiles(Object.assign(fileHome(), { level: was.level })); return; }
+		if (t.hasAttribute('data-fall')) { state.fileAll = true; render(); return; }
+		if (mark) { markFile(root._slice[Number(mark.getAttribute('data-i'))], mark.getAttribute('data-mark'), mark); return; }
 		if (t.hasAttribute('data-view')) { state.view = t.getAttribute('data-view'); showTenants(); return; }
-		if (t.id === 'ajra-recheck') { checkLedgers(true); return; }
-		if (t.id === 'ajra-notice') { openNotices(); return; }
+		if (t.id === 'ajra-notice') { prepareNotices(); return; }
 		if (t.id === 'ajra-unpick') { state.picked = {}; render(); return; }
 		if (t.id === 'ajra-prev') { state.page--; render(); return; }
 		if (t.id === 'ajra-next') { state.page++; render(); return; }
@@ -709,6 +782,7 @@
 			var def = resDef(state.resource), row = root._slice[Number(tr.getAttribute('data-row'))];
 			if (def.expand) { var i = Number(tr.getAttribute('data-row')); state.expanded = state.expanded === i ? null : i; render(); }
 			else if (def.detail === 'work_order') { openWorkOrder(row); }
+			else if (def.detail === 'file' && !t.closest('a')) { openFile(row); }
 		}
 	});
 	root.addEventListener('dblclick', function (e) {
@@ -735,6 +809,13 @@
 		else if (t.id === 'ajra-size') { state.pageSize = Number(t.value); state.page = 1; render(); }
 	});
 	root.addEventListener('input', function (e) {
+		if (e.target.id === 'ajra-fsearch') {
+			// Searched by AJCore-RA once typing stops: it also asks Rentec for matching people whose files were not read yet.
+			var typed = state.fileTyped = e.target.value;
+			window.clearTimeout(state.fileTimer);
+			state.fileTimer = window.setTimeout(function () { var q = typed.trim(); if (state.resource === 'files' && q !== state.fileQ && q.length !== 1 && q.length !== 2) { state.fileQ = q; load(); } }, 600);
+			return;
+		}
 		if (e.target.id === 'ajra-search') { state.search = e.target.value; state.page = 1; render(); }
 		else if (e.target.hasAttribute('data-colf')) { state.colFilters[e.target.getAttribute('data-colf')] = e.target.value; state.page = 1; render(); }
 	});
@@ -752,7 +833,7 @@
 	}
 
 	function switchTo(key) {
-		state.resource = key; state.rows = []; state.sortField = ''; state.page = 1; state.expanded = null; state.noteOpen = null; state.picked = {}; state.colFilters = {}; state.caseFilter = 'all';
+		state.resource = key; state.rows = []; state.sortField = ''; state.page = 1; state.expanded = null; state.noteOpen = null; state.picked = {}; state.colFilters = {}; state.caseFilter = 'all'; state.file = fileHome(); state.fileQ = ''; state.fileTyped = null; state.fileAll = false;
 		if (resDef(key).filter === 'tenants') { loadCases(); }
 		try { var u = new URL(window.location.href); u.searchParams.set('rentec_resource', key); window.history.replaceState(null, '', u.toString()); } catch (er) {}
 		load();
@@ -820,7 +901,7 @@
 		if (form.special === 'file') {
 			html += '<label class="wide">File * (max 20 MB)<input type="file" name="file" required></label>' +
 				'<label>Attach to<select name="__attach"><option value="">Nothing (account level)</option><option value="property_id">Property</option><option value="renter_id">Tenant</option><option value="owner_id">Owner</option><option value="vendor_id">Vendor</option><option value="workorder_id">Work order</option><option value="transaction_id">Transaction</option></select></label>' +
-				'<label>Rentec ID<input type="text" name="__attach_id" inputmode="numeric"></label><label class="check wide"><input type="checkbox" name="share_owner"> Share with the property owner\'s portal</label>';
+				'<label data-attach>Rentec ID<input type="text" name="__attach_id" inputmode="numeric"></label><label class="check wide"><input type="checkbox" name="share_owner"> Share with the property owner\'s portal</label>';
 		}
 		html += '</div><p class="ajra-actions"><button type="button" class="button" data-close>Cancel</button> <button type="submit" class="button button-primary">' + esc(form.submit) + '</button></p></form>';
 		modal(form.title, html, function (d) {
@@ -838,6 +919,23 @@
 			}
 			fillRefs();
 			f.elements.__account.addEventListener('change', function () { party = null; fillRefs(); });
+			if (form.special === 'file') {
+				var refOf = { property_id: 'properties', renter_id: 'tenants', owner_id: 'owners', vendor_id: 'vendors' }, opened = state.resource === 'files' && state.file.holder ? state.file.holder.split('|') : null;
+				// By name where there is a list; work orders and transactions by Rentec's number.
+				var fillAttach = function (id) {
+					var field = f.elements.__attach.value, box = f.querySelector('[data-attach]'), ref = refOf[field];
+					box.innerHTML = ref ? 'Name *<select name="__attach_id" required><option value="">Loading…</option></select>' : 'Rentec ID' + (field ? ' *' : '') + '<input type="text" name="__attach_id" inputmode="numeric"' + (field ? ' required' : ' disabled') + '>';
+					if (!ref) { return; }
+					var sel = box.querySelector('select');
+					loadRef(f.elements.__account.value, ref).then(function (opts) {
+						sel.innerHTML = '<option value="">—</option>' + opts.sort(function (a, b) { return String(a[1]).localeCompare(String(b[1])); }).map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(id) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('');
+					}).catch(function (er) { fail(er.message); });
+				};
+				if (opened) { f.elements.__account.value = opened[0]; f.elements.__attach.value = opened[1].split(':')[0]; }
+				fillAttach(opened ? opened[1].split(':')[1] : '');
+				f.elements.__attach.addEventListener('change', function () { fillAttach(''); });
+				f.elements.__account.addEventListener('change', function () { fillAttach(''); });
+			}
 			function fail(msg) { var er = f.querySelector('.ajra-error'); er.hidden = false; er.innerHTML = '<p>' + esc(msg) + '</p>'; }
 			var find = f.querySelector('[data-find]');
 			if (find) {
