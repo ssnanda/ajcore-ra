@@ -1475,6 +1475,13 @@ class AJCore_RA_Rentec {
 				'required' => array( 'category_id', 'amount', 'pmt_type' ),
 				'fields'   => array( 'property_id' => 'int', 'bank_id' => 'int', 'renter_id' => 'int', 'vendor_id' => 'int', 'category_id' => 'int', 'amount' => 'num', 'transaction_time' => 'str', 'memo' => 'str', 'check_num' => 'str', 'pmt_type' => 'enum:CH,PCH,CA,CR,O,ACH' ),
 			),
+			// A charge to a tenant (2026-12-17): only the tenant. With a property or a bank Rentec books it there instead, so
+			// neither is accepted here. Rentec's documentation asks for one of them; if it refuses, its reason is returned.
+			'charges'    => array(
+				'path'     => 'transactions/expense',
+				'required' => array( 'renter_id', 'category_id', 'amount', 'pmt_type' ),
+				'fields'   => array( 'renter_id' => 'int', 'category_id' => 'int', 'amount' => 'num', 'transaction_time' => 'str', 'memo' => 'str', 'pmt_type' => 'enum:CH,PCH,CA,CR,O' ),
+			),
 			'messages'   => array(
 				'path'     => 'messages',
 				'required' => array( 'body' ),
@@ -1517,7 +1524,7 @@ class AJCore_RA_Rentec {
 	public function register_write_routes() {
 		$ops = array( 'AJCore_Extensions', 'can_manage_ops' );
 		$ns  = AJCore_Extensions::rest_namespace();
-		register_rest_route( $ns, '/ops/rentec/records/(?P<kind>properties|tenants|leases|expenses|messages)', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'create_ops_rentec_record' ), 'permission_callback' => $ops ) );
+		register_rest_route( $ns, '/ops/rentec/records/(?P<kind>properties|tenants|leases|expenses|charges|messages)', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'create_ops_rentec_record' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/(?P<kind>properties|tenants)/(?P<id>\d+)/notes', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'add_ops_rentec_entity_note' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/files', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'upload_ops_rentec_file' ), 'permission_callback' => $ops ) );
 		register_rest_route( $ns, '/ops/rentec/counts', array( 'methods' => WP_REST_Server::READABLE, 'callback' => array( $this, 'get_ops_rentec_counts' ), 'permission_callback' => $ops ) );
@@ -1584,7 +1591,7 @@ class AJCore_RA_Rentec {
 		$e = static function ( $method, $path, $purpose ) {
 			return array( 'surface' => 'OPS', 'method' => $method, 'path' => $path, 'auth' => 'Admin', 'purpose' => $purpose, 'app' => 'OPS rentec' );
 		};
-		$catalog[] = $e( 'POST', '/ops/rentec/records/{kind}', 'Creates a Rentec record. kind: properties | tenants | leases | expenses | messages (create-only; Rentec has no update/delete).' );
+		$catalog[] = $e( 'POST', '/ops/rentec/records/{kind}', 'Creates a Rentec record. kind: properties | tenants | leases | expenses | charges (tenant only, no property or bank) | messages (create-only; Rentec has no update/delete).' );
 		$catalog[] = $e( 'POST', '/ops/rentec/{properties|tenants}/{id}/notes', 'Adds a note to a Rentec property or tenant.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/files/{id}/download', 'The contents of one Rentec file (account), as the file itself rather than JSON.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/files/current', 'Every file marked as a current lease, insurance or notice: files[] with account, kind, party (renter_id:1 or property_id:1), file_id, filename, upload_date, bytes. No Rentec call.' );
@@ -1634,20 +1641,6 @@ class AJCore_RA_Rentec {
 				$rest            = trim( (string) ( $payload['memo'] ?? '' ) );
 				$payload['memo'] = 'WO #' . $wo_number . ( '' !== $rest ? ' · ' . $rest : '' );
 			}
-			// Court costs charged to a tenant: "COURT #<file number>" leads the Memo, so the charge and the tenant's payments
-			// can be found on the ledger (see rentec_court_entries). Only with a tenant, and never
-			// with a property: the charge belongs on the tenant's ledger.
-			$court_ref = substr( trim( (string) preg_replace( '/[^A-Z0-9-]/', '', strtoupper( (string) $request->get_param( 'court_ref' ) ) ), '-' ), 0, 40 );
-			if ( '' !== $court_ref ) {
-				if ( empty( $payload['renter_id'] ) ) {
-					return new WP_Error( 'ajcore_rentec_required', __( 'Choose the tenant to charge.', 'ajcore-ra' ), array( 'status' => 400 ) );
-				}
-				unset( $payload['property_id'] );
-				if ( ! preg_match( '/\bCOURT\s*#\s*' . preg_quote( $court_ref, '/' ) . '(?![A-Z0-9-])/i', (string) ( $payload['memo'] ?? '' ) ) ) {
-					$rest            = trim( (string) ( $payload['memo'] ?? '' ) );
-					$payload['memo'] = 'COURT #' . $court_ref . ( '' !== $rest ? ' · ' . $rest : '' );
-				}
-			}
 			$pay_link = $this->clean_rentec_value( $request->get_param( 'pay_link' ), 'url' );
 			if ( '' !== $pay_link ) {
 				$payload['memo'] = '' !== trim( (string) ( $payload['memo'] ?? '' ) ) ? trim( $payload['memo'] ) . ' · Pay: ' . $pay_link : 'Pay: ' . $pay_link;
@@ -1683,13 +1676,8 @@ class AJCore_RA_Rentec {
 			return new WP_Error( 'ajcore_rentec_required', __( 'Address is required.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
 		// An invoice belongs to exactly one property (2026-12-10); the bank alone is not enough now that it defaults to the
-		// "Unpaid Invoices" holding bank. Except a charge to a tenant (2026-12-17): with a property Rentec puts it on the
-		// property's ledger instead of the tenant's. Rentec needs the bank then.
-		if ( 'expenses' === $kind && empty( $payload['property_id'] ) && ! empty( $payload['renter_id'] ) ) {
-			if ( empty( $payload['bank_id'] ) ) {
-				return new WP_Error( 'ajcore_rentec_required', __( 'Choose the bank account: Rentec needs one without a property.', 'ajcore-ra' ), array( 'status' => 400 ) );
-			}
-		} elseif ( 'expenses' === $kind && empty( $payload['property_id'] ) ) {
+		// "Unpaid Invoices" holding bank. A charge to a tenant has neither: see 'charges'.
+		if ( 'expenses' === $kind && empty( $payload['property_id'] ) ) {
 			return new WP_Error( 'ajcore_rentec_required', __( 'Choose the property this invoice is for.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
 		if ( 'messages' === $kind && empty( $payload['renter_id'] ) && empty( $payload['prospect_id'] ) && empty( $payload['owner_id'] ) && empty( $payload['vendor_id'] ) ) {
