@@ -136,6 +136,9 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 53. [x] Business name "A LLC && B LLC": Compliance keeps one record and one annual report per company; a single "&" stays part of the name (2026-12-16, untested).
 54. [x] Tenants: one line per household (same lease, or same residential property) with everyone in it and the balance once; wp-admin's Tenants tab matches AJOps: dashboard numbers, Status, column filters, header. AJOps sends case dates and stages to POST /ops/rentec/cases; statuses are still set in AJOps (2026-12-16, untested).
 55. [x] Leases: roommates named under the main tenant; wp-admin Rentec has a Leases tab matching AJOps /leases, and the sync line sits at the right of the header (2026-12-16, untested).
+56. [x] Leases: ending soon means 60 days for residential and 90 for suites (AJCore_RA_Suite_Sync::DUE_DAYS), also in the menu number; dashboard tiles on both screens, and the number first and in red on the AJOps and wp-admin dashboards (2026-12-16, untested).
+57. [x] Rentec "Files & Leases" renamed to Files; Total Owed on Tenants is large, bold and red, on both screens (2026-12-16, untested).
+58. [x] AJOpsiOS: Tenants (with the court result), Leases, CMRA (document photos), Guest Log and Reservations tabs, each one screen with details in a sheet; Customers redone; More grouped like the AJOps sidebar (2026-12-16, untested).
 
 ## Notes
 

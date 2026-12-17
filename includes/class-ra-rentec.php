@@ -4102,9 +4102,7 @@ class AJCore_RA_Rentec {
 			.ajra-title{margin:0;font-size:18px;line-height:1.4}
 			.ajra-types{display:inline-flex;gap:4px}
 			.ajra-type{border:0;background:none;border-radius:6px;padding:4px 12px;cursor:pointer;font-weight:500;color:#50575e}.ajra-type:hover{background:#f0f0f1}.ajra-type.is-active{background:#2271b1;color:#fff}
-			.ajra-counts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
-			.ajra-count{border:1px solid #dcdcde;background:#fff;border-radius:8px;padding:5px 12px;cursor:pointer;font-size:13px}.ajra-count:hover{background:#f6f7f7}
-			.ajra-count.is-active{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1;background:#f0f6fc}
+			.ajra-badge.ajra-badge-due{margin-left:4px;background:#d63638;color:#fff}
 			.ajra-leases th{cursor:default}.ajra-leases .ajra-num{text-align:right;white-space:nowrap}.ajra-leases small{display:block;color:#646970}
 			.ajra-leases .button-link{display:block;text-decoration:none;text-align:left}.ajra-leases .ajra-client a{display:block}
 			.ajra-st-green{background:#dcfce7;color:#15803d}.ajra-st-red{background:#fee2e2;color:#b91c1c}.ajra-st-yellow{background:#fef9c3;color:#a16207}.ajra-st-blue{background:#dbeafe;color:#1d4ed8}.ajra-st-gray{background:#f3f4f6;color:#4b5563}
@@ -4125,6 +4123,7 @@ class AJCore_RA_Rentec {
 			.ajra-table .ajra-colf th{padding-top:0}.ajra-colf input{width:100%;min-width:64px;min-height:24px;padding:0 6px;font-size:12px;font-weight:400}
 			.ajra-m{height:20px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 			.ajra-tenant-rows td,.ajra-tenant-rows th{vertical-align:middle!important}
+			.ajra-owed{font-size:16px;line-height:1;font-weight:700;color:#b91c1c}
 			.ajra-due{margin-right:6px;padding:1px 6px;border-radius:4px;background:#fcf0c3;color:#8a6d00;font-weight:600}
 			.ajra-filters{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 12px;padding:8px 12px;background:#f6f7f7;border:1px solid #dcdcde;border-radius:6px}
 			.ajra-label{font-weight:600}

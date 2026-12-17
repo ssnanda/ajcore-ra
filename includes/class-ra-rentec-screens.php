@@ -65,10 +65,10 @@ class AJCore_RA_Rentec_Screens {
 				'columns' => array( 'owner_id' => 'ID', 'f_name' => 'First Name', 'l_name' => 'Last Name', 'company' => 'Company', 'email' => 'Email', 'phone' => 'Phone', 'city' => 'City', 'state' => 'State' ),
 				'badge' => array( 'key' => 'owners', 'title' => 'Owners' ) ),
 			array( 'key' => 'insurance', 'label' => __( 'Insurance', 'ajcore-ra' ), 'fetch' => 'insurance',
-				// Files marked as current insurance on Files & Leases (AJCore_RA_Rentec::CURRENT_FILES_OPTION).
+				// Files marked as current insurance on Rentec > Files (AJCore_RA_Rentec::CURRENT_FILES_OPTION).
 				'columns' => array( '_attached_to' => 'Insured', '_property' => 'Property', 'filename' => 'File', 'upload_date' => 'Uploaded', '_current' => 'Current' ),
 				'create' => 'leases' ),
-			array( 'key' => 'files', 'label' => __( 'Files & Leases', 'ajcore-ra' ), 'fetch' => 'files',
+			array( 'key' => 'files', 'label' => __( 'Files', 'ajcore-ra' ), 'fetch' => 'files',
 				'columns' => array( 'file_id' => 'ID', 'filename' => 'Filename', 'upload_date' => 'Uploaded', 'bytes' => 'Size', '_attached_to' => 'Attached to', '_current' => 'Current' ),
 				'create' => 'files' ),
 			array( 'key' => 'messages', 'label' => __( 'Messages', 'ajcore-ra' ), 'fetch' => 'messages',

@@ -23,12 +23,15 @@ class AJCore_RA_Suite_Sync {
 
 	const KIND   = 'suite_client';
 
-	/** Transient: number of residential leases ending in 90 days or past (the menu number is asked for on every page). */
-	const RESIDENTIAL_DUE = 'ajcore_ra_residential_due';
+	/** A lease counts as ending soon from this many days before its end (owner, 2026-12-16). */
+	const DUE_DAYS = array( 'suite' => 90, 'residential' => 60 );
+	/** Transient: number of residential leases ending soon or past (the menu number is asked for on every page). */
+	const RESIDENTIAL_DUE = 'ajcore_ra_residential_due_soon';
 
 	public static function init() {
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
 		add_filter( 'ajcore_ops_counts', array( __CLASS__, 'filter_counts' ) );
+		add_action( 'ajcore_portal_dashboard_metrics', array( __CLASS__, 'dashboard_metric' ) );
 		// Rentec Sync (10-min job or Sync now) just stored fresh leases: re-track linked Suite Clients' leases so the
 		// Leases screen never waits for a manual Refresh Suite Clients.
 		add_action( 'ajcore_ra_rentec_resource_synced', array( __CLASS__, 'on_rentec_synced' ) );
@@ -686,7 +689,7 @@ class AJCore_RA_Suite_Sync {
 	private static function count_due( array $leases ) {
 		$n = 0;
 		foreach ( $leases as $l ) {
-			if ( null !== $l['days_left'] && $l['days_left'] <= 90 ) {
+			if ( null !== $l['days_left'] && $l['days_left'] <= self::DUE_DAYS[ 'residential' === ( $l['kind'] ?? '' ) ? 'residential' : 'suite' ] ) {
 				$n++;
 			}
 		}
@@ -734,18 +737,38 @@ class AJCore_RA_Suite_Sync {
 		usort( $leases, static function ( $a, $b ) {
 			return ( $a['days_left'] ?? PHP_INT_MAX ) <=> ( $b['days_left'] ?? PHP_INT_MAX );
 		} );
-		return rest_ensure_response( array( 'leases' => $leases, 'residential_error' => $error, 'rentec_web' => (object) AJCore_RA_Rentec::web_bases() ) );
+		return rest_ensure_response( array( 'leases' => $leases, 'due_days' => self::DUE_DAYS, 'residential_error' => $error, 'rentec_web' => (object) AJCore_RA_Rentec::web_bases() ) );
 	}
 
-	/** AJOps menu number: suite and residential leases ending within 90 days (or already past their end). */
+	/** Card on AJCore's Client Portal Dashboard: first, and red while there is any. Only where the Rentec Sync runs. */
+	public static function dashboard_metric() {
+		if ( function_exists( 'ajcore_is_stripe_sync_owner' ) && ! ajcore_is_stripe_sync_owner() ) {
+			return;
+		}
+		$counts = self::filter_counts( array() );
+		$red    = $counts['leases']['value'] > 0;
+		$url    = add_query_arg( array( 'page' => 'ajforms-client-portal', 'tab' => AJCore_RA_Rentec::TAB, 'rentec_resource' => 'leases' ), admin_url( 'admin.php' ) );
+		printf(
+			'<a class="ajcore-dashboard-metric" href="%s" style="order:-1;%s"><span class="ajcore-dashboard-label">%s</span><strong%s>%d</strong><small>%s</small></a>',
+			esc_url( $url ),
+			$red ? 'border-color:#fca5a5!important;background:#fef2f2!important' : '',
+			esc_html__( 'Leases', 'ajcore-ra' ),
+			$red ? ' style="color:#b91c1c!important"' : '',
+			(int) $counts['leases']['value'],
+			esc_html( $counts['leases']['label'] )
+		);
+	}
+
+	/** Number on the AJOps menu and dashboard: suite and residential leases ending soon (DUE_DAYS) or already past their end. */
 	public static function filter_counts( $counts ) {
 		$residential = get_transient( self::RESIDENTIAL_DUE );
 		if ( false === $residential ) {
 			$rows        = self::residential_leases();
 			$residential = is_wp_error( $rows ) ? 0 : self::count_due( $rows );
 		}
-		$n = self::count_due( self::leases() ) + (int) $residential;
-		$counts['leases'] = array( 'value' => $n, 'label' => 'Ending in 90 days or past', 'alert' => true );
+		$suites = self::count_due( self::leases() );
+		$label  = 'Ending soon or past · ' . $suites . ( 1 === $suites ? ' suite, ' : ' suites, ' ) . (int) $residential . ' residential';
+		$counts['leases'] = array( 'value' => $suites + (int) $residential, 'label' => $label, 'alert' => true );
 		return $counts;
 	}
 }
