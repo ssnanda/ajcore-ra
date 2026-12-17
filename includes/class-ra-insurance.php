@@ -6,6 +6,7 @@
  *  - owners:     every Rentec owner with the homes and buildings they own.
  *  - properties: every home and building (units collapse to their building: a policy covers the building), with its owner.
  *
+ * Each tenant also carries owner_key (the owner of their unit), so the upload link can use that owner's domain.
  * Keys: tenant "renter:<account>:<renter_id>", owner "owner:<account>:<owner_id>", property "<account>:<property_id>".
  * Read-only, from the local Rentec copy (AJCore_RA_Rentec::rows_for_sync): a page load never calls Rentec.
  * Also picks the mail profile the upload-link emails use: the Rentec vendor profile, which already sends as @intlord.com.
@@ -136,6 +137,7 @@ class AJCore_RA_Insurance {
 					'property_key'   => $acct . ':' . $pid,
 					'property_label' => $info[ $pid ]['label'] ?? ( 'Property ' . $pid ),
 					'kind'           => isset( $residential[ $acct ][ (int) $pid ] ) ? 'residential' : 'commercial',
+					'owner_key'      => $info[ $pid ]['owner'] ?? '',
 				);
 			}
 
