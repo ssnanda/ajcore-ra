@@ -125,6 +125,7 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 64. [x] Court time and courtroom on eviction cases, set in AJOps (Update status) and shown on Tenants; the AJOps Dashboard lists hearings from two court days before and writs to file from one (2026-12-17, untested).
 65. [x] Tenants: the Total Owed filter takes an amount (1000 = that or more, >1000, <500, 1000-2000), in AJOps and wp-admin (2026-12-17, untested).
 66. [x] Eviction (AJOps): full address above every case, Property dropdown gone (kept under "Property" only when Rentec does not say which one); file names, addresses and court forms take the apartment ("304-1A") from the Rentec unit nickname (2026-12-17, untested).
+67. [x] Eviction (AJOps): warns when two cases have the same file number; SCRA needs SSN or DOB, not both; court forms drop characters a PDF cannot print, and a form that fails says why (2026-12-17, untested).
 
 ## CMRA: one mailbox record
 
