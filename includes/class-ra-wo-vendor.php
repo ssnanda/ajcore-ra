@@ -211,7 +211,8 @@ class AJCore_RA_WO_Vendor {
 	// ── Used by AJCore_RA_Rentec ────────────────────────────────────────────────
 
 	/**
-	 * The link to put in an email to this vendor: the current one when the address is unchanged, otherwise a new draft
+	 * The link to put in an email to this vendor: the current one when the same vendor's addresses are unchanged or only
+	 * added to (the job keeps its accepted state and the emailed button keeps working), otherwise a new draft
 	 * that only becomes live (and turns the previous vendor's link off) once the email is sent: see mark_sent().
 	 */
 	public static function prepare_link( $account, $workorder_id, $wo_number, $vendor_name, array $to ) {
@@ -221,8 +222,8 @@ class AJCore_RA_WO_Vendor {
 		$emails  = implode( ', ', $emails );
 		$current = self::active_link( $account, $workorder_id );
 		$site    = self::link_site();
-		// Accepted by staff before any email went out: the same vendor keeps that answer when their address is filled in.
-		if ( $current && '' === $current->to_email && $current->vendor_name === $vendor_name ) {
+		// Same vendor, no address dropped: an address was added, or staff accepted before any email went out.
+		if ( $current && $current->to_email !== $emails && $current->vendor_name === $vendor_name && ! array_diff( self::emails_of( $current->to_email ), self::emails_of( $emails ) ) ) {
 			self::db()->update( self::t( 'links' ), array( 'to_email' => $emails ), array( 'id' => $current->id ) );
 			$current->to_email = $emails;
 		}
@@ -235,6 +236,26 @@ class AJCore_RA_WO_Vendor {
 			return $current;
 		}
 		return self::create_link( $account, $workorder_id, $wo_number, $vendor_name, $emails, $site );
+	}
+
+	private static function emails_of( $list ) {
+		return array_filter( array_map( 'trim', explode( ',', strtolower( (string) $list ) ) ) );
+	}
+
+	/**
+	 * The addresses this vendor was last emailed at (Rentec holds only one), so a second address is typed once. Only a
+	 * list that still has Rentec's address counts; '' otherwise, also after the address is changed in Rentec.
+	 */
+	public static function last_emails( $vendor_name, $rentec_email ) {
+		$vendor_name  = trim( sanitize_text_field( (string) $vendor_name ) );
+		$rentec_email = strtolower( trim( (string) $rentec_email ) );
+		if ( '' === $vendor_name || '' === $rentec_email ) {
+			return '';
+		}
+		self::maybe_install();
+		$db   = self::db();
+		$last = (string) $db->get_var( $db->prepare( 'SELECT to_email FROM ' . self::t( 'links' ) . " WHERE vendor_name = %s AND to_email <> '' AND status <> 'draft' ORDER BY sent_at DESC, id DESC LIMIT 1", $vendor_name ) );
+		return in_array( $rentec_email, self::emails_of( $last ), true ) ? $last : '';
 	}
 
 	/** New draft link: not live until mark_sent() or staff_accept() gives it a status. */

@@ -3690,6 +3690,12 @@ class AJCore_RA_Rentec {
 			}
 		}
 
+		if ( $vendor ) {
+			// Same name AJOps sends as vendor_name (workOrderVendorName).
+			$vendor_name        = ( $work_order['assigned'] ?? '' ) ?: ( ( $vendor['name'] ?? '' ) ?: ( ( $vendor['company'] ?? '' ) ?: ( $vendor['contact'] ?? '' ) ) );
+			$vendor['email_to'] = AJCore_RA_WO_Vendor::last_emails( $vendor_name, $vendor['email'] ?? '' );
+		}
+
 		$files       = array();
 		$files_error = '';
 		// Asked for by work order: Rentec's plain files list holds only the newest 100 files of the account.
