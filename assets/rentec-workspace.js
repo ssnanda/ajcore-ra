@@ -186,7 +186,11 @@
 		}
 		var columns = columnsOf(def), typed = Object.keys(state.colFilters).filter(function (f) { return columns[f] && state.colFilters[f].trim(); });
 		if (typed.length) {
-			rows = rows.filter(function (r) { return typed.every(function (f) { return shownText(def, f, r).toLowerCase().indexOf(state.colFilters[f].trim().toLowerCase()) > -1; }); });
+			var tests = typed.map(function (f) {
+				var text = state.colFilters[f].trim().toLowerCase(), amount = AMOUNT_COLUMNS.indexOf(f) > -1 ? amountFilter(text, f === '_amount_owed') : null;
+				return function (r) { return amount === true || (amount ? amount(r[f]) : shownText(def, f, r).toLowerCase().indexOf(text) > -1); };
+			});
+			rows = rows.filter(function (r) { return tests.every(function (test) { return test(r); }); });
 		}
 		if (state.sortField) {
 			rows.sort(function (a, b) { var c = cmp(a[state.sortField], b[state.sortField]); return state.sortDir === 'asc' ? c : -c; });
@@ -219,6 +223,28 @@
 		if (def.filter === 'tenants' && MEMBER_FIELDS.indexOf(f) > -1) { return membersOf(r).map(function (m) { return String(m[f] || ''); }).join(' '); }
 		if (def.row_notes && f === '_notes') { return (Array.isArray(r._notes) ? r._notes : []).map(function (n) { return n.text; }).join(' '); }
 		return (def.row_notes && f === 'status' ? STATUS_LABEL[canonicalStatus(r.status)] || '' : fmt(f, r[f]).replace('—', '')) + ' ' + String(r[f] == null ? '' : r[f]);
+	}
+
+	var AMOUNT_COLUMNS = ['_amount_owed', 'balance', 'monthly_rent', 'security_dep', 'application_fee', 'cost'];
+	/** Amount typed under a column: ">1000", "<500", "1000-2000"; with `min`, a plain "1000" means or more. Copy of AJOps' amountFilter.ts. */
+	function amountFilter(text, min) {
+		var typed = text.replace(/[$,\s]/g, '');
+		if (/^[<>]?=?$/.test(typed)) { return true; }
+		var range = typed.match(/^(\d+(?:\.\d*)?)-(\d+(?:\.\d*)?)$/), one = typed.match(/^(>=|<=|>|<|=)?(\d+(?:\.\d*)?)$/);
+		if (!range && !(one && (one[1] || min))) { return null; }
+		return function (value) {
+			var amount = Math.round(Number(value) * 100) / 100;
+			if (value === '' || value === null || value === undefined || isNaN(amount)) { return false; }
+			if (range) { return amount >= Number(range[1]) && amount <= Number(range[2]); }
+			var limit = Number(one[2]);
+			switch (one[1]) {
+				case '>': return amount > limit;
+				case '<': return amount < limit;
+				case '<=': return amount <= limit;
+				case '=': return amount === limit;
+				default: return amount >= limit;
+			}
+		};
 	}
 
 	// Households and cases: the same rules as AJOps' tenantCases.ts and evictionStatus.ts. Change both together.
@@ -254,6 +280,12 @@
 		return kind === 'court' && c.date < t ? 'Result needed' : (kind === 'judgment' && c.date <= t ? 'File writ' : (kind === 'hold' && c.date <= t ? 'Decide' : ''));
 	}
 	function shortDate(d) { return d === 'new-filing' ? 'New filing · no date yet' : new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); }
+	/** ", 9:00 AM · Courtroom 5A" after a court date; '' when neither is known. */
+	function hearingText(c) {
+		var t = c.time ? new Date('2000-01-01T' + c.time + ':00').toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+		var s = [t, c.room ? 'Courtroom ' + c.room : ''].filter(Boolean).join(' · ');
+		return s ? ', ' + s : '';
+	}
 	function caseText(c) {
 		var s = c.stage || {}, judged = s.judged ? 'Judgment ' + shortDate(s.judged) + ' · ' : '';
 		switch (caseKind(c)) {
@@ -261,7 +293,7 @@
 			case 'writ': return 'Writ filed ' + shortDate(c.date);
 			case 'hold': return judged + (judged ? 'giving' : 'Giving') + ' time to ' + shortDate(c.date);
 			case 'closed': return s.status === 'dismissed' ? (c.date === 'new-filing' ? 'Dismissed' : 'Dismissed · court ' + shortDate(c.date)) : (s.judged ? 'Closed · judgment ' + shortDate(s.judged) : 'Closed');
-			default: return c.date === 'new-filing' ? 'New filing' : (s.status === 'continued' ? 'Continued to ' : 'Court ') + shortDate(c.date);
+			default: return c.date === 'new-filing' ? 'New filing' : (s.status === 'continued' ? 'Continued to ' : 'Court ') + shortDate(c.date) + hearingText(c);
 		}
 	}
 	function caseOf(r) { return (state.cases || {})[tenantKey(r)]; }
@@ -556,7 +588,7 @@
 		var nav = document.getElementById('ajra-nav');
 		if (!nav || !state.schema) { return; }
 		// As in AJOps: what needs someone comes first, the largest number on top; the rest keep their order.
-		function urgent(r) { return r.badge && ['work_orders', 'applications', 'leases'].indexOf(r.badge.key) > -1 ? state.counts[r.badge.key] || 0 : 0; }
+		function urgent(r) { return r.badge && ['work_orders', 'tenants', 'applications', 'leases'].indexOf(r.badge.key) > -1 ? state.counts[r.badge.key] || 0 : 0; }
 		nav.innerHTML = state.schema.resources.slice().sort(function (a, b) { return urgent(b) - urgent(a); }).map(function (r) {
 			var n = r.badge ? state.counts[r.badge.key] : 0;
 			var badge = n > 0 ? ' <span class="ajra-badge" title="' + esc(r.badge.title) + '">' + n + '</span>' : '';
@@ -701,7 +733,7 @@
 			html += '<div class="ajra-scroll"><table class="widefat striped ajra-table' + (tenants ? ' ajra-tenant-rows' : '') + '"><thead><tr>' + (tenants ? '<td class="check-column" rowspan="2"><input type="checkbox" id="ajra-pickall" aria-label="Select all shown"' + (slice.length && slice.every(function (r) { return state.picked[homeKey(r)]; }) ? ' checked' : '') + '></td>' : '') + fields.map(function (f) {
 				return '<th data-sort="' + esc(f) + '">' + esc(columns[f]) + (state.sortField === f ? (state.sortDir === 'asc' ? ' ▲' : ' ▼') : '') + '</th>';
 			}).join('') + '</tr><tr class="ajra-colf">' + fields.map(function (f) {
-				return '<th><input type="search" data-colf="' + esc(f) + '" placeholder="Filter" aria-label="Filter ' + esc(columns[f]) + '" value="' + esc(state.colFilters[f] || '') + '"></th>';
+				return '<th><input type="search" data-colf="' + esc(f) + '" placeholder="' + (f === '_amount_owed' ? '1000 or more' : 'Filter') + '" aria-label="Filter ' + esc(columns[f]) + '" value="' + esc(state.colFilters[f] || '') + '"></th>';
 			}).join('') + '</tr></thead><tbody>';
 			if (!rows.length) {
 				html += '<tr><td colspan="' + span + '">' + (state.rows.length ? 'No rows match these filters.' : 'No records.') + '</td></tr></tbody></table></div>';

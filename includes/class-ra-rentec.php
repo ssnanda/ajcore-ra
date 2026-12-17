@@ -28,7 +28,7 @@ class AJCore_RA_Rentec {
 	const SHARED_ROW = 'ajcore_rentec_settings';
 	const TAB        = 'rentec';
 	const LOG_OPTION = 'ajcore_ra_rentec_log';
-	/** Where each eviction case stands, sent by AJOps (which keeps the encrypted list): tenant key => date and stage only. */
+	/** Where each eviction case stands, sent by AJOps (which keeps the encrypted list): tenant key => date, stage, court time and room only. */
 	const CASES_OPTION = 'ajcore_ra_rentec_cases';
 
 	/** @var self|null */
@@ -1567,6 +1567,13 @@ class AJCore_RA_Rentec {
 					}
 				}
 			}
+			if ( preg_match( '/^([01]\d|2[0-3]):[0-5]\d$/D', (string) ( is_scalar( $case['time'] ?? '' ) ? $case['time'] ?? '' : '' ) ) ) {
+				$clean['time'] = $case['time'];
+			}
+			$room = is_string( $case['room'] ?? null ) ? mb_substr( sanitize_text_field( $case['room'] ), 0, 40 ) : '';
+			if ( '' !== $room ) {
+				$clean['room'] = $room;
+			}
 			$cases[ (string) $key ] = $clean;
 		}
 		update_option( self::CASES_OPTION, $cases, false );
@@ -1587,7 +1594,7 @@ class AJCore_RA_Rentec {
 		$catalog[] = $e( 'GET', '/ops/rentec/sync-status', 'What is stored locally per Rentec resource and how old it is, plus the steps the Sync now button walks through.' );
 		$catalog[] = $e( 'POST', '/ops/rentec/sync', 'Re-fetches one Rentec resource (account, resource) into the local copy. The background job does the same every 10 minutes.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/schema', 'The shared Rentec screen definition (resources, columns, badges, create forms) used by the WP-admin workspace and AJOps.' );
-		$catalog[] = $e( 'GET', '/ops/rentec/cases', 'Where each eviction case stands (tenant key => date and stage), as last sent by AJOps; null before the first time.' );
+		$catalog[] = $e( 'GET', '/ops/rentec/cases', 'Where each eviction case stands (tenant key => date, stage, and the court time and room), as last sent by AJOps; null before the first time.' );
 		$catalog[] = $e( 'POST', '/ops/rentec/cases', 'Replaces that list. Sent by AJOps when a case changes; holds no names, notes, SSNs or birth dates.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/diagnostics', 'Raw Rentec rows with every field (resource, account, limit<=5): unmodified list rows, the first record fetched individually, and a field list. Bypasses the cache; 1-2 Rentec calls.' );
 		$catalog[] = $e( 'GET', '/ops/rentec/lookup', 'Finds a tenant, owner, vendor or prospect by exact name, email or phone (type, q) for the message recipient picker.' );
