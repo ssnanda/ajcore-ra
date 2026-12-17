@@ -1635,12 +1635,14 @@ class AJCore_RA_Rentec {
 				$payload['memo'] = 'WO #' . $wo_number . ( '' !== $rest ? ' · ' . $rest : '' );
 			}
 			// Court costs charged to a tenant: "COURT #<file number>" leads the Memo, so the charge and the tenant's payments
-			// can be found on the ledger (see rentec_court_entries). Only with a tenant: the charge belongs on their ledger.
+			// can be found on the ledger (see rentec_court_entries). Only with a tenant, and never
+			// with a property: the charge belongs on the tenant's ledger.
 			$court_ref = substr( trim( (string) preg_replace( '/[^A-Z0-9-]/', '', strtoupper( (string) $request->get_param( 'court_ref' ) ) ), '-' ), 0, 40 );
 			if ( '' !== $court_ref ) {
 				if ( empty( $payload['renter_id'] ) ) {
 					return new WP_Error( 'ajcore_rentec_required', __( 'Choose the tenant to charge.', 'ajcore-ra' ), array( 'status' => 400 ) );
 				}
+				unset( $payload['property_id'] );
 				if ( ! preg_match( '/\bCOURT\s*#\s*' . preg_quote( $court_ref, '/' ) . '(?![A-Z0-9-])/i', (string) ( $payload['memo'] ?? '' ) ) ) {
 					$rest            = trim( (string) ( $payload['memo'] ?? '' ) );
 					$payload['memo'] = 'COURT #' . $court_ref . ( '' !== $rest ? ' · ' . $rest : '' );
@@ -1681,8 +1683,13 @@ class AJCore_RA_Rentec {
 			return new WP_Error( 'ajcore_rentec_required', __( 'Address is required.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
 		// An invoice belongs to exactly one property (2026-12-10); the bank alone is not enough now that it defaults to the
-		// "Unpaid Invoices" holding bank.
-		if ( 'expenses' === $kind && empty( $payload['property_id'] ) ) {
+		// "Unpaid Invoices" holding bank. Except a charge to a tenant (2026-12-17): with a property Rentec puts it on the
+		// property's ledger instead of the tenant's. Rentec needs the bank then.
+		if ( 'expenses' === $kind && empty( $payload['property_id'] ) && ! empty( $payload['renter_id'] ) ) {
+			if ( empty( $payload['bank_id'] ) ) {
+				return new WP_Error( 'ajcore_rentec_required', __( 'Choose the bank account: Rentec needs one without a property.', 'ajcore-ra' ), array( 'status' => 400 ) );
+			}
+		} elseif ( 'expenses' === $kind && empty( $payload['property_id'] ) ) {
 			return new WP_Error( 'ajcore_rentec_required', __( 'Choose the property this invoice is for.', 'ajcore-ra' ), array( 'status' => 400 ) );
 		}
 		if ( 'messages' === $kind && empty( $payload['renter_id'] ) && empty( $payload['prospect_id'] ) && empty( $payload['owner_id'] ) && empty( $payload['vendor_id'] ) ) {

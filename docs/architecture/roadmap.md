@@ -129,6 +129,7 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 68. [x] Eviction (AJOps): court costs per case, charged at closing: filing $126, summons $30 per defendant, 5% of rent once filed or 10% instead after judgment, writ $25 + $30 sheriff; each line can be typed over, and closed cases not charged show in red. Recorded in AJOps only: Rentec's API cannot create the charge (2026-12-17, untested).
 69. [x] Eviction (AJOps): Charge tenant posts the court costs to Rentec with Add Invoice's form, as an expense on the tenant with `COURT #<file number>` in the Memo. Refresh balances finds the charge on the tenant's ledger and marks it paid from payments with that number (`COURT #` is optional when typed by hand), or once the tenant owes nothing. Needs the matching AJCore-RA. To check with the first one: Rentec adds it to the tenant's balance (2026-12-17, untested).
 70. [x] Eviction (AJOps): the monthly rent is saved with each case, and the lease and property lists are tried again when they fail, so the 5% / 10% court fee no longer drops to $0 (2026-12-17, untested).
+71. [x] Charging a tenant: court costs are posted without a property, which put the first one on the property instead of the tenant; on New Invoice > Charge tenant the property can be blank. Rentec then needs the bank. Needs the matching AJCore-RA (2026-12-17, untested).
 
 ## CMRA: one mailbox record
 
