@@ -3429,7 +3429,7 @@ class AJCore_RA_Rentec {
 	 */
 	private function rentec_is_rent_charge( array $entry ) {
 		$text = ( $entry['description'] ?? '' ) . ' ' . ( $entry['memo'] ?? '' ) . ' ' . ( $entry['invoice_description'] ?? '' );
-		return ! preg_match( '/late|fee|court|writ|insuffic|nsf|return|deposit|damage|util|pet\b|parking|repair|clean|key|lock/i', $text );
+		return ! preg_match( '/late|fee|court|\d{2}\s?cv[a-z]?\s?\d{4}|writ|insuffic|nsf|return|deposit|damage|util|pet\b|parking|repair|clean|key|lock/i', $text );
 	}
 
 	private function rentec_is_late_fee( array $entry ) {
@@ -3437,8 +3437,8 @@ class AJCore_RA_Rentec {
 	}
 
 	/**
-	 * Court cost charges and their payments on one tenant's ledger: transactions with "COURT #<file number>" in any text
-	 * (Memo, Ref #…) or with one of the given IDs. `cleared` is the first day, on or after the entry, the tenant owed nothing:
+	 * Court cost charges and their payments on one tenant's ledger: transactions with "COURT #<file number>" or just the file
+	 * number in any text (Memo, Ref #…) or with one of the given IDs. `cleared` is the first day, on or after the entry, the tenant owed nothing:
 	 * a payment without the number still pays the charge once the whole balance is paid.
 	 *
 	 * @param array $entries Ledger rows as Rentec sends them (charges negative).
@@ -3456,7 +3456,12 @@ class AJCore_RA_Rentec {
 			$date   = substr( (string) ( $entry['transaction_time'] ?? '' ), 0, 10 );
 			$id     = absint( $entry['transaction_id'] ?? 0 );
 			$owed  -= $amount;
-			$ref    = preg_match( '/\bCOURT\s*#\s*([A-Z0-9][A-Z0-9-]*)/i', implode( "\n", array_filter( $entry, 'is_string' ) ), $m ) ? strtoupper( rtrim( $m[1], '-' ) ) : '';
+			$text   = implode( "\n", array_filter( $entry, 'is_string' ) );
+			$ref    = '';
+			// Typed by hand the number may stand alone: "Court Costs - Dismissal Filed 26CV070658-590".
+			if ( preg_match( '/\bCOURT\s*#\s*([A-Z0-9][A-Z0-9-]*)/i', $text, $m ) || preg_match( '/\b(\d{2}\s?CV[A-Z]?\s?\d{4,7}(?:-\d{2,4})?)\b/i', $text, $m ) ) {
+				$ref = strtoupper( rtrim( (string) preg_replace( '/\s+/', '', $m[1] ), '-' ) );
+			}
 			if ( '' !== $ref || isset( $ids[ $id ] ) ) {
 				$found[] = array( 'id' => $id, 'ref' => $ref, 'amount' => round( $amount, 2 ), 'date' => $date, 'cleared' => '' );
 			}
