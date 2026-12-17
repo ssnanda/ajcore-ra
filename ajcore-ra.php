@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       AJ Core RA
  * Description:       Registered Agent (NC LLC Agents) extension for AJ Core. Requires the AJ Core plugin.
- * Version:           0.5.95
+ * Version:           0.5.96
  * Requires PHP:      7.4
  * Author:            IT Spector LLC
  * Author URI:        https://itspector.com
@@ -15,7 +15,7 @@ if ( ! defined( 'WPINC' ) ) {
 	die;
 }
 
-define( 'AJCORE_RA_VERSION', '0.5.95' );
+define( 'AJCORE_RA_VERSION', '0.5.96' );
 define( 'AJCORE_RA_MIN_EXTENSION_API', 27 );
 define( 'AJCORE_RA_BASENAME', plugin_basename( __FILE__ ) );
 
@@ -54,6 +54,7 @@ require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-flyers.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-property-match.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-mail-util.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-mail-insurance.php';
+require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-insurance.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-mail-hoa.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-purchases.php';
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ra-stamps.php';
@@ -103,6 +104,7 @@ function ajcore_ra_boot() {
 	AJCore_RA_Purchases::init();
 	AJCore_RA_Stamps::init();
 	AJCore_RA_Telephony::init();
+	AJCore_RA_Insurance::init();
 	// Mailbox sub-pipelines under Pipeline (engine in AJCore): Insurance and HOA are separate.
 	add_filter( 'ajcore_mail_pipelines', static function ( $p ) {
 		$p['invoices']  = array( 'label' => __( 'Invoices', 'ajcore-ra' ), 'module' => 'invoices', 'stages' => array( 'new' => 'New', 'verified' => 'Verified', 'paid' => 'Paid', 'ignored' => 'Ignored' ), 'label_stages' => array( 'PAID' => 'paid' ) );
