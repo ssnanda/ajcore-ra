@@ -808,6 +808,15 @@ class AJCore_RA_Rentec {
 		if ( $status < 200 || $status >= 300 || ! is_array( $body ) ) {
 			$reason  = is_array( $body ) ? ( $body['error'] ?? $body['message'] ?? $body['errors'] ?? '' ) : '';
 			$reason  = is_array( $reason ) ? implode( '; ', array_map( 'strval', array_map( static function ( $item ) { return is_array( $item ) ? wp_json_encode( $item ) : $item; }, $reason ) ) ) : (string) $reason;
+			// `details` says what is wrong with each field: { "bank_id": "..." }, or a plain list.
+			$details = array();
+			foreach ( is_array( $body ) ? (array) ( $body['details'] ?? array() ) : array() as $field => $problem ) {
+				$problem   = is_array( $problem ) ? wp_json_encode( $problem ) : (string) $problem;
+				$details[] = is_int( $field ) ? $problem : $field . ': ' . $problem;
+			}
+			if ( $details ) {
+				$reason = ( '' !== $reason ? $reason . ' - ' : '' ) . implode( '; ', $details );
+			}
 			$message = '' !== $reason
 				? sprintf( __( 'Rentec (HTTP %1$d): %2$s', 'ajcore-ra' ), $status, sanitize_text_field( $reason ) )
 				: sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status );
@@ -1476,7 +1485,8 @@ class AJCore_RA_Rentec {
 				'fields'   => array( 'property_id' => 'int', 'bank_id' => 'int', 'renter_id' => 'int', 'vendor_id' => 'int', 'category_id' => 'int', 'amount' => 'num', 'transaction_time' => 'str', 'memo' => 'str', 'check_num' => 'str', 'pmt_type' => 'enum:CH,PCH,CA,CR,O,ACH' ),
 			),
 			// A charge to a tenant (2026-12-17): only the tenant. With a property or a bank Rentec books it there instead, so
-			// neither is accepted here. Rentec's documentation asks for one of them; if it refuses, its reason is returned.
+			// neither is accepted here. category_id is the Product / Service of Rentec's Post Charge page. Rentec's documentation asks
+			// for a property or a bank, and it refused the first try (HTTP 400, with an expense category); its reason is returned.
 			'charges'    => array(
 				'path'     => 'transactions/expense',
 				'required' => array( 'renter_id', 'category_id', 'amount', 'pmt_type' ),
