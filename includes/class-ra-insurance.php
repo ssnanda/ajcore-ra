@@ -2,7 +2,10 @@
 /**
  * Rentec side of AJCore's Insurance module (AJCore modules/insurance): who needs a policy.
  *
- *  - tenants:    every current tenant (not archived, living in a unit now), with the unit and residential / commercial.
+ *  - tenants:    every current tenant (not archived, living in a unit now) of a residential unit or a UPOS suite, with the
+ *                unit and its kind: residential, or commercial (a unit under the Suite Clients property, "UPOS"). Tenants
+ *                of UPOS_VO, SCPB, Alliance, OPUS, Registered Agent and any other commercial property are left out
+ *                (owner, 2026-12-17: insurance is tracked for residential tenants and UPOS suites only).
  *  - owners:     every Rentec owner with the homes and buildings they own.
  *  - properties: every home and building (units collapse to their building: a policy covers the building), with its owner.
  *
@@ -41,6 +44,59 @@ class AJCore_RA_Insurance {
 		return '' !== $co ? $co . ( '' !== $person && $person !== $co ? ' (' . $person . ')' : '' ) : $person;
 	}
 
+	/**
+	 * Rentec's property list as one flat map id => row. The list may be flat (units carry sub_of) or nested
+	 * (include_subunits: units also under 'subunits'); both are read, each unit once, sub_of filled from the nesting.
+	 */
+	private static function flat( array $rows, $parent = '', array &$out = array() ) {
+		foreach ( $rows as $p ) {
+			if ( ! is_array( $p ) || empty( $p['property_id'] ) ) {
+				continue;
+			}
+			$id   = (string) $p['property_id'];
+			$subs = isset( $p['subunits'] ) && is_array( $p['subunits'] ) ? $p['subunits'] : array();
+			unset( $p['subunits'] );
+			if ( '' !== $parent && '' === self::sub_of( $p ) ) {
+				$p['sub_of'] = $parent;
+			}
+			if ( ! isset( $out[ $id ] ) ) {
+				$out[ $id ] = $p;
+			}
+			self::flat( $subs, $id, $out );
+		}
+		return $out;
+	}
+
+	/**
+	 * What kind of tenant a unit holds: 'commercial' under the Suite Clients property (UPOS), 'residential' when neither
+	 * it nor a parent is a named program (UPOS_VO, SCPB, Alliance, OPUS, Registered Agent ...) or Rentec type
+	 * "commercial", else '' (not tracked). Same names as the Tenants tab groups (AJCore_RA_Rentec::RENTEC_PICKER_*).
+	 */
+	private static function kind( array $raw, $pid ) {
+		$key   = static function ( $name ) {
+			return preg_replace( '/[^a-z0-9]/', '', strtolower( (string) $name ) );
+		};
+		$suite = $key( apply_filters( 'ajcore_ra_suite_property', 'UPOS' ) );
+		$named = array();
+		foreach ( array_merge( (array) apply_filters( 'ajcore_ra_rentec_picker_groups', AJCore_RA_Rentec::RENTEC_PICKER_GROUPS ), (array) apply_filters( 'ajcore_ra_rentec_picker_hidden', AJCore_RA_Rentec::RENTEC_PICKER_HIDDEN ) ) as $name ) {
+			$named[ $key( $name ) ] = true;
+		}
+		$commercial = false;
+		for ( $up = (string) $pid, $depth = 0; '' !== $up && isset( $raw[ $up ] ) && $depth < 10; $up = self::sub_of( $raw[ $up ] ), $depth++ ) {
+			$name = $key( $raw[ $up ]['nickname'] ?? '' );
+			if ( '' !== $suite && $name === $suite ) {
+				return 'commercial';
+			}
+			if ( isset( $named[ $name ] ) ) {
+				return '';
+			}
+			if ( 'commercial' === strtolower( trim( (string) ( $raw[ $up ]['ptype'] ?? '' ) ) ) ) {
+				$commercial = true;
+			}
+		}
+		return $commercial ? '' : 'residential';
+	}
+
 	public static function parties( $in ) {
 		$out = array( 'tenants' => array(), 'owners' => array(), 'properties' => array(), 'note' => '' );
 		try {
@@ -48,7 +104,6 @@ class AJCore_RA_Insurance {
 			$tenant_accts   = AJCore_RA_Rentec::rows_for_sync( 'tenants' );
 			$owner_accts    = AJCore_RA_Rentec::rows_for_sync( 'owners' );
 			$lease_accts    = AJCore_RA_Rentec::rows_for_sync( 'leases' );
-			$residential    = AJCore_RA_Rentec::residential_units();
 		} catch ( \Throwable $e ) {
 			$out['note'] = 'Rentec: ' . $e->getMessage();
 			return $out;
@@ -59,18 +114,12 @@ class AJCore_RA_Insurance {
 				return $out;
 			}
 		}
-		$residential = is_wp_error( $residential ) ? array() : (array) $residential;
 		$lease_accts = is_wp_error( $lease_accts ) ? array() : (array) $lease_accts;
 		$today       = current_time( 'Y-m-d' );
 
 		foreach ( $props_by_acct as $acct => $data ) {
 			$acct = (string) $acct;
-			$raw  = array();
-			foreach ( (array) ( $data['rows'] ?? array() ) as $p ) {
-				if ( is_array( $p ) && ! empty( $p['property_id'] ) ) {
-					$raw[ (string) $p['property_id'] ] = $p;
-				}
-			}
+			$raw  = self::flat( (array) ( $data['rows'] ?? array() ) );
 			// Each property: its building (itself, or the addressed parent of a unit) and a label.
 			$info = array();
 			foreach ( $raw as $id => $p ) {
@@ -130,13 +179,17 @@ class AJCore_RA_Insurance {
 				if ( '' === $pid ) {
 					continue; // not living anywhere now
 				}
+				$kind = self::kind( $raw, $pid );
+				if ( '' === $kind ) {
+					continue; // virtual office, SCPB, other commercial: no insurance tracked
+				}
 				$out['tenants'][] = array(
 					'key'            => 'renter:' . $acct . ':' . $rid,
 					'name'           => self::name( $t ),
 					'email'          => strtolower( trim( (string) ( $t['email'] ?? '' ) ) ),
 					'property_key'   => $acct . ':' . $pid,
 					'property_label' => $info[ $pid ]['label'] ?? ( 'Property ' . $pid ),
-					'kind'           => isset( $residential[ $acct ][ (int) $pid ] ) ? 'residential' : 'commercial',
+					'kind'           => $kind,
 					'owner_key'      => $info[ $pid ]['owner'] ?? '',
 				);
 			}
