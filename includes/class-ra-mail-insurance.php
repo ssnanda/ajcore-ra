@@ -74,7 +74,7 @@ class AJCore_RA_Mail_Insurance {
 			if ( preg_match_all( $re, $t, $m ) ) {
 				foreach ( $m[1] as $n ) {
 					$n = strtoupper( trim( $n ) );
-					if ( ! preg_match( '/^(NUMBER|TYPE|TERM|HOLDER)$/', $n ) && ! in_array( $n, $out, true ) ) {
+					if ( preg_match( '/\d/', $n ) && ! in_array( $n, $out, true ) ) {
 						$out[] = $n;
 					}
 				}
