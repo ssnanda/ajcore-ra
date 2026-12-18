@@ -2660,8 +2660,9 @@ class AJCore_RA_Rentec {
 			return $selected;
 		}
 
-		// 'insurance' is the files marked as current insurance: Rentec's v3 API has no insurance data of its own.
-		$allowed_resources = array( 'insurance', 'invoices', 'tenants', 'leads', 'vendors', 'transactions', 'work_orders', 'files', 'messages', 'leases', 'properties', 'owners', 'accounts', 'products', 'applications', 'banks' );
+		// Rentec > Insurance was removed 2026-12-17: policies live in AJOps Insurance (AJCore modules/insurance); the
+		// "current insurance" marks on Files stay (CURRENT_FILE_KINDS) for the later import into it.
+		$allowed_resources = array( 'invoices', 'tenants', 'leads', 'vendors', 'transactions', 'work_orders', 'files', 'messages', 'leases', 'properties', 'owners', 'accounts', 'products', 'applications', 'banks' );
 		$resource          = sanitize_key( (string) $request->get_param( 'resource' ) );
 		if ( ! in_array( $resource, $allowed_resources, true ) ) {
 			$resource = 'work_orders';
@@ -2687,8 +2688,6 @@ class AJCore_RA_Rentec {
 		$this->rentec_bypass_cache = rest_sanitize_boolean( $request->get_param( 'refresh' ) );
 		if ( 'transactions' === $resource ) {
 			$body = $this->fetch_rentec_transactions_for_ops( $request, $accounts[ $account ]['key'] );
-		} elseif ( 'insurance' === $resource ) {
-			$body = array( 'data' => array() ); // filled from the marks by rentec_files_for_ops()
 		} elseif ( 'invoices' === $resource ) {
 			$body = $this->rentec_invoices_for_ops( $accounts[ $account ]['key'] );
 		} else {
@@ -2836,9 +2835,9 @@ class AJCore_RA_Rentec {
 			}
 			unset( $row );
 		}
-		if ( 'files' === $resource || 'insurance' === $resource ) {
-			$q    = 'files' === $resource ? sanitize_text_field( (string) $request->get_param( 'q' ) ) : '';
-			$rows = $this->rentec_files_for_ops( $rows, $q, $accounts[ $account ]['key'], (string) $account, 'insurance' === $resource ? 'insurance' : '' );
+		if ( 'files' === $resource ) {
+			$q    = sanitize_text_field( (string) $request->get_param( 'q' ) );
+			$rows = $this->rentec_files_for_ops( $rows, $q, $accounts[ $account ]['key'], (string) $account, '' );
 			if ( is_wp_error( $rows ) ) {
 				return $rows;
 			}
@@ -2907,7 +2906,7 @@ class AJCore_RA_Rentec {
 		// Rentec cannot page its lists, so the full list is fetched once (and cached) and paged here.
 		$per_page = min( 200, absint( $request->get_param( 'per_page' ) ) );
 		$page_no  = max( 1, absint( $request->get_param( 'page' ) ) );
-		if ( in_array( $resource, array( 'messages', 'files', 'insurance' ), true ) ) {
+		if ( in_array( $resource, array( 'messages', 'files' ), true ) ) {
 			// `_older`: monthly demand letters folded into the newest one.
 			$total = count( $rows ) + array_sum( array_column( $rows, '_older' ) );
 		}

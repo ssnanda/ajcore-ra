@@ -550,8 +550,8 @@
 	var STATUS_LABEL = { OpenU: 'Unassigned', OpenA: 'Assigned', Parts: 'Parts on Order', Work: 'In Progress', Finalized: 'Finalized', Closed: 'Closed' };
 	function noteDate(d) { var t = new Date(String(d).replace(' ', 'T')); return isNaN(t) ? String(d || '') : t.toLocaleDateString(); }
 	function cell(def, f, r, i) {
-		if ((def.key === 'files' || def.key === 'insurance') && f === 'filename' && Number(r.file_id)) { return fileLink(r); }
-		if ((def.key === 'files' || def.key === 'insurance') && f === '_current') {
+		if (def.key === 'files' && f === 'filename' && Number(r.file_id)) { return fileLink(r); }
+		if (def.key === 'files' && f === '_current') {
 			// Only tenant and property files: a transaction's attachment has no lease or insurance of its own. Insurance only unmarks.
 			if (!r._party) { return '—'; }
 			return (def.key === 'files' ? FILE_KINDS : ['Insurance']).map(function (k) {
@@ -690,7 +690,6 @@
 				if (x._rentec_account !== r._rentec_account || x._party !== r._party) { return; }
 				x._current = FILE_KINDS.filter(function (k) { return k === kind ? on && x.file_id === r.file_id : marksOf(x).indexOf(k) > -1; }).join(', ');
 			});
-			if (state.resource === 'insurance') { state.rows = state.rows.filter(function (x) { return marksOf(x).indexOf('Insurance') > -1; }); }
 			render();
 		}).catch(function (e) { btn.disabled = false; window.alert(e.message); });
 	}

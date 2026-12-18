@@ -64,10 +64,6 @@ class AJCore_RA_Rentec_Screens {
 			array( 'key' => 'owners', 'label' => __( 'Owners', 'ajcore-ra' ), 'fetch' => 'owners',
 				'columns' => array( 'owner_id' => 'ID', 'f_name' => 'First Name', 'l_name' => 'Last Name', 'company' => 'Company', 'email' => 'Email', 'phone' => 'Phone', 'city' => 'City', 'state' => 'State' ),
 				'badge' => array( 'key' => 'owners', 'title' => 'Owners' ) ),
-			array( 'key' => 'insurance', 'label' => __( 'Insurance', 'ajcore-ra' ), 'fetch' => 'insurance',
-				// Files marked as current insurance on Rentec > Files (AJCore_RA_Rentec::CURRENT_FILES_OPTION).
-				'columns' => array( '_attached_to' => 'Insured', '_property' => 'Property', 'filename' => 'File', 'upload_date' => 'Uploaded', '_current' => 'Current' ),
-				'create' => 'leases' ),
 			array( 'key' => 'files', 'label' => __( 'Files', 'ajcore-ra' ), 'fetch' => 'files',
 				'columns' => array( 'filename' => 'File', '_category' => 'Category', '_attached_to' => 'Belongs to', '_property' => 'Property', 'upload_date' => 'Uploaded', 'bytes' => 'Size', '_current' => 'Current' ),
 				'create' => 'files', 'detail' => 'file' ),
