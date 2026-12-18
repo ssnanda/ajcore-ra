@@ -23,6 +23,12 @@ class AJCore_RA_Insurance {
 
 	public static function init() {
 		add_filter( 'ajcore_insurance_parties', array( __CLASS__, 'parties' ) );
+		add_filter( 'ajcore_insurance_files', static function () {
+			return AJCore_RA_Rentec::insurance_files();
+		} );
+		add_filter( 'ajcore_insurance_file_bytes', static function ( $bytes, $account, $file_id ) {
+			return AJCore_RA_Rentec::file_bytes( (string) $account, $file_id );
+		}, 10, 3 );
 		add_filter( 'ajcore_insurance_match', array( __CLASS__, 'match' ), 10, 2 );
 		add_filter( 'ajcore_insurance_mail_profile', array( __CLASS__, 'mail_profile' ) );
 	}

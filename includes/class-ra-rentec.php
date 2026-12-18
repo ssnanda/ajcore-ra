@@ -2501,30 +2501,87 @@ class AJCore_RA_Rentec {
 		return '';
 	}
 
+	/**
+	 * Insurance papers in Rentec, from the local file lists (no Rentec call): marked as current insurance, or named like one
+	 * (Rentec has no categories), as a PDF or photo attached to a tenant, property or owner. Vendor, work order and
+	 * transaction attachments are left out. Kept 15 minutes: reading every stored list is slow.
+	 *
+	 * @return array rows: account, file_id, filename, upload_date, bytes, renter_id, property_id, owner_id, current
+	 */
+	public static function insurance_files() {
+		$hit = get_transient( 'ajcore_ra_insurance_files' );
+		if ( is_array( $hit ) ) {
+			return $hit;
+		}
+		$accounts = self::rows_for_sync( 'files' );
+		if ( is_wp_error( $accounts ) ) {
+			return array();
+		}
+		$self  = self::instance();
+		$keys  = $self->get_rentec_accounts_for_ops();
+		$marks = (array) get_option( self::CURRENT_FILES_OPTION, array() );
+		$named = '/insur| coi | eoi |liability| acord | polic(y|ies) |declarations? page| dec page| decs? | renters |lemonade|steadily|state farm|allstate|geico|assurant|evidence of coverage/';
+		$out   = array();
+		foreach ( $accounts as $account => $data ) {
+			$marked = array();
+			foreach ( (array) ( $marks[ $account ]['insurance'] ?? array() ) as $file ) {
+				$marked[ absint( $file['file_id'] ?? 0 ) ] = $file;
+			}
+			$rows = $self->rentec_known_files( $data['rows'], $keys[ $account ]['key'] );
+			$have = array_flip( array_map( 'absint', array_column( $rows, 'file_id' ) ) );
+			foreach ( array_merge( $rows, array_values( array_diff_key( $marked, $have ) ) ) as $file ) {
+				$id   = absint( $file['file_id'] ?? 0 );
+				$name = (string) ( $file['filename'] ?? '' );
+				if ( ! $id || ! preg_match( '/\.(pdf|jpe?g|png|webp)$/i', $name ) || ! empty( $file['vendor_id'] ) || ! empty( $file['workorder_id'] ) || ! empty( $file['transaction_id'] ) || isset( $file['_txn'] ) ) {
+					continue;
+				}
+				if ( empty( $file['renter_id'] ) && empty( $file['property_id'] ) && empty( $file['owner_id'] ) ) {
+					continue;
+				}
+				$plain = ' ' . strtolower( preg_replace( '/[^A-Za-z0-9]+/', ' ', preg_replace( '/\.\w+$/', '', $name ) ) ) . ' ';
+				if ( ! isset( $marked[ $id ] ) && ! preg_match( $named, $plain ) ) {
+					continue;
+				}
+				$out[] = array(
+					'account'     => (string) $account,
+					'file_id'     => $id,
+					'filename'    => $name,
+					'upload_date' => (string) ( $file['upload_date'] ?? '' ),
+					'bytes'       => absint( $file['bytes'] ?? 0 ),
+					'renter_id'   => absint( $file['renter_id'] ?? 0 ),
+					'property_id' => absint( $file['property_id'] ?? 0 ),
+					'owner_id'    => absint( $file['owner_id'] ?? 0 ),
+					'current'     => isset( $marked[ $id ] ),
+				);
+			}
+		}
+		set_transient( 'ajcore_ra_insurance_files', $out, 15 * MINUTE_IN_SECONDS );
+		return $out;
+	}
+
+	/** One Rentec file's bytes for the Insurance module, or WP_Error. */
+	public static function file_bytes( $account, $file_id ) {
+		$self = self::instance();
+		$key  = (string) ( $self->get_rentec_accounts_for_ops()[ $account ]['key'] ?? '' );
+		if ( '' === $key ) {
+			return new WP_Error( 'ajcore_rentec_account', 'Unknown Rentec account.', array( 'status' => 400 ) );
+		}
+		$file = $self->fetch_rentec_file( $file_id, $key );
+		return is_wp_error( $file ) ? $file : $file['contents'];
+	}
+
 	/** Sends one Rentec file's contents (Rentec: GET /files/{id}?download=true). Errors are the usual JSON. */
 	public function download_ops_rentec_file( WP_REST_Request $request ) {
 		$selected = $this->get_rentec_account_for_ops_request( $request );
 		if ( is_wp_error( $selected ) ) {
 			return $selected;
 		}
-		$slot = $this->rentec_take_call_slot( $selected['account']['key'] );
-		if ( is_wp_error( $slot ) ) {
-			return $slot;
+		$file = $this->fetch_rentec_file( $request->get_param( 'id' ), $selected['account']['key'] );
+		if ( is_wp_error( $file ) ) {
+			return $file;
 		}
-		$response = wp_remote_get( 'https://secure.rentecdirect.com/api/v3/files/' . absint( $request->get_param( 'id' ) ) . '?download=true', array(
-			'headers'     => array( 'X-API-Key' => $selected['account']['key'] ),
-			'timeout'     => 60,
-			'redirection' => 0,
-		) );
-		if ( is_wp_error( $response ) ) {
-			return new WP_Error( 'ajcore_rentec_download_failed', 'Rentec: ' . $response->get_error_message(), array( 'status' => 424 ) );
-		}
-		$status = (int) wp_remote_retrieve_response_code( $response );
-		if ( 200 !== $status ) {
-			return new WP_Error( 'ajcore_rentec_download_failed', sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status ), array( 'status' => in_array( $status, array( 404, 429 ), true ) ? $status : 424 ) );
-		}
-		$contents = wp_remote_retrieve_body( $response );
-		$type     = (string) wp_remote_retrieve_header( $response, 'content-type' );
+		$contents = $file['contents'];
+		$type     = $file['type'];
 		while ( ob_get_level() ) {
 			ob_end_clean();
 		}
@@ -2535,6 +2592,27 @@ class AJCore_RA_Rentec {
 		header( 'X-Content-Type-Options: nosniff' );
 		echo $contents; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- file bytes
 		exit;
+	}
+
+	/** A file's contents and content type from Rentec (one call of the shared rate limit), or WP_Error. */
+	private function fetch_rentec_file( $file_id, $api_key ) {
+		$slot = $this->rentec_take_call_slot( $api_key );
+		if ( is_wp_error( $slot ) ) {
+			return $slot;
+		}
+		$response = wp_remote_get( 'https://secure.rentecdirect.com/api/v3/files/' . absint( $file_id ) . '?download=true', array(
+			'headers'     => array( 'X-API-Key' => $api_key ),
+			'timeout'     => 60,
+			'redirection' => 0,
+		) );
+		if ( is_wp_error( $response ) ) {
+			return new WP_Error( 'ajcore_rentec_download_failed', 'Rentec: ' . $response->get_error_message(), array( 'status' => 424 ) );
+		}
+		$status = (int) wp_remote_retrieve_response_code( $response );
+		if ( 200 !== $status ) {
+			return new WP_Error( 'ajcore_rentec_download_failed', sprintf( __( 'Rentec returned HTTP status %d.', 'ajcore-ra' ), $status ), array( 'status' => in_array( $status, array( 404, 429 ), true ) ? $status : 424 ) );
+		}
+		return array( 'contents' => wp_remote_retrieve_body( $response ), 'type' => (string) wp_remote_retrieve_header( $response, 'content-type' ) );
 	}
 
 	/** Every marked current file, for all accounts (AJOps' Eviction picks up the leases and notices). */
