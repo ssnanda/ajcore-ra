@@ -97,6 +97,29 @@ class AJCore_RA_Insurance {
 		return $commercial ? '' : 'residential';
 	}
 
+	/**
+	 * True when the property or a parent is a program, not a building we insure: the Tenants tab's hidden names
+	 * (UPOS_VO, Alliance Virtual Offices, OPUS_VO, Registered Agent, Wozig, conference rooms).
+	 */
+	private static function hidden( array $raw, $pid ) {
+		$key    = static function ( $name ) {
+			return preg_replace( '/[^a-z0-9]/', '', strtolower( (string) $name ) );
+		};
+		$hidden = array_map( $key, (array) apply_filters( 'ajcore_ra_rentec_picker_hidden', AJCore_RA_Rentec::RENTEC_PICKER_HIDDEN ) );
+		for ( $up = (string) $pid, $depth = 0; '' !== $up && isset( $raw[ $up ] ) && $depth < 10; $up = self::sub_of( $raw[ $up ] ), $depth++ ) {
+			$nick = (string) ( $raw[ $up ]['nickname'] ?? '' );
+			if ( in_array( $key( $nick ), $hidden, true ) ) {
+				return true;
+			}
+			foreach ( AJCore_RA_Rentec::RENTEC_PICKER_HIDDEN_CONTAINS as $part ) {
+				if ( false !== stripos( $nick, $part ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	public static function parties( $in ) {
 		$out = array( 'tenants' => array(), 'owners' => array(), 'properties' => array(), 'note' => '' );
 		try {
@@ -146,9 +169,13 @@ class AJCore_RA_Insurance {
 					'is_unit'  => $is_unit,
 				);
 			}
+			$ids = array(); // building => its own Rentec id and its units' (mail matched to a unit counts for the building)
 			foreach ( $info as $id => $i ) {
-				if ( ! $i['is_unit'] ) {
-					$out['properties'][] = array( 'key' => $acct . ':' . $id, 'label' => $i['label'], 'owner_key' => $i['owner'] );
+				$ids[ $i['building'] ][] = (string) $id;
+			}
+			foreach ( $info as $id => $i ) {
+				if ( ! $i['is_unit'] && ! self::hidden( $raw, $id ) ) { // every building except VO / Alliance / Registered Agent programs
+					$out['properties'][] = array( 'key' => $acct . ':' . $id, 'label' => $i['label'], 'owner_key' => $i['owner'], 'ids' => $ids[ $id ] ?? array( (string) $id ) );
 				}
 			}
 
