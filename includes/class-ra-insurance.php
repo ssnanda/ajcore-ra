@@ -23,11 +23,37 @@ class AJCore_RA_Insurance {
 
 	public static function init() {
 		add_filter( 'ajcore_insurance_parties', array( __CLASS__, 'parties' ) );
+		add_filter( 'ajcore_insurance_match', array( __CLASS__, 'match' ), 10, 2 );
 		add_filter( 'ajcore_insurance_mail_profile', array( __CLASS__, 'mail_profile' ) );
 	}
 
 	public static function mail_profile( $profile ) {
 		return '' !== (string) $profile ? $profile : AJCore_RA_Rentec::vendor_mail_profile();
+	}
+
+	/**
+	 * Who a policy paper is about: the Rentec tenant (sender's email, else the named insured) and the property (the
+	 * insured address, else the tenant's unit). Only a single clear match counts; several give ''.
+	 *
+	 * @param array $q name, address, email
+	 * @return array renter_id, property_id ('' when not found)
+	 */
+	public static function match( $hit, $q ) {
+		if ( ! class_exists( 'AJCore_RA_Property_Match' ) ) {
+			return $hit;
+		}
+		$name = trim( (string) ( $q['name'] ?? '' ) );
+		$addr = trim( (string) ( $q['address'] ?? '' ) );
+		$prop = '' !== $addr ? AJCore_RA_Property_Match::find_in_text( $addr ) : null;
+		$ten  = '' !== $name ? AJCore_RA_Property_Match::tenant_in_text( $name ) : null;
+		$ten  = ! $ten && '' !== $name ? AJCore_RA_Property_Match::tenant_by_name( $name ) : $ten;
+		if ( ! $ten && '' === $name ) { // no name on the paper: the tenant who sent it
+			$ten = AJCore_RA_Property_Match::tenant_by_email( (string) ( $q['email'] ?? '' ) );
+		}
+		return array(
+			'renter_id'   => $ten ? (string) $ten['renter_id'] : '',
+			'property_id' => $prop ? (string) $prop['id'] : ( $ten ? (string) $ten['property_id'] : '' ),
+		);
 	}
 
 	private static function sub_of( array $row ) {
