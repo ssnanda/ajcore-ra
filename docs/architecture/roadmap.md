@@ -2,6 +2,12 @@
 
 Last updated: 2026-12-10. Numbers are stable; do not renumber.
 
+## Insurance · 1914 J N Pease Pl
+
+1. [x] Trace Rentec’s suite fields.
+2. [x] Show and filter commercial renters by suite while retaining the policy address.
+3. [ ] Verify suite labels and address fallback in AJ Ops after static checks.
+
 ## Architecture (decided)
 
 - **AJCore**: generic base plugin on every site. Base REST API (`/ajcore/v1`) and extension hooks.

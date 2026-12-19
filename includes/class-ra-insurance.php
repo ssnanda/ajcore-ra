@@ -242,7 +242,19 @@ class AJCore_RA_Insurance {
 				if ( '' === $kind ) {
 					continue; // virtual office, SCPB, other commercial: no insurance tracked
 				}
+				// Rentec Tenants uses address2 or the unit nickname even when the unit has a street.
+				$suite = '';
+				if ( 'commercial' === $kind && preg_match( '/^1914\s+J\.?\s*N\.?\s+PEASE\s+PL(?:ACE)?\b/i', $info[ $pid ]['label'] ?? '' ) ) {
+					foreach ( array( 'address2', 'nickname' ) as $field ) {
+						$value = trim( (string) ( $raw[ $pid ][ $field ] ?? '' ) );
+						if ( preg_match( '/^(?:(?:UPOS|1914)[\s-]+)?(?:(?:suite|ste|unit)[.\s#-]*)?#?\s*([a-z]*\d[\w-]*)$/i', $value, $match ) ) {
+							$suite = 'Suite #' . $match[1];
+							break;
+						}
+					}
+				}
 				$out['tenants'][] = array(
+					'suite_label'    => $suite,
 					'key'            => 'renter:' . $acct . ':' . $rid,
 					'name'           => self::name( $t ),
 					'email'          => strtolower( trim( (string) ( $t['email'] ?? '' ) ) ),
