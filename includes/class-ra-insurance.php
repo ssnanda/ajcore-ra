@@ -2,10 +2,7 @@
 /**
  * Rentec side of AJCore's Insurance module (AJCore modules/insurance): who needs a policy.
  *
- *  - tenants:    every current tenant (not archived, living in a unit now) of a residential unit or a UPOS suite, with the
- *                unit and its kind: residential, or commercial (a unit under the Suite Clients property, "UPOS"). Tenants
- *                of UPOS_VO, SCPB, Alliance, OPUS, Registered Agent and any other commercial property are left out
- *                (owner, 2026-12-17: insurance is tracked for residential tenants and UPOS suites only).
+ *  - tenants:    current residential, UPOS, SCPB and other commercial tenants, excluding service programs.
  *  - owners:     every Rentec owner with the homes and buildings they own.
  *  - properties: every home and building (units collapse to their building: a policy covers the building), with its owner.
  *
@@ -99,12 +96,11 @@ class AJCore_RA_Insurance {
 		return $out;
 	}
 
-	/**
-	 * What kind of tenant a unit holds: 'commercial' under the Suite Clients property (UPOS), 'residential' when neither
-	 * it nor a parent is a named program (UPOS_VO, SCPB, Alliance, OPUS, Registered Agent ...) or Rentec type
-	 * "commercial", else '' (not tracked). Same names as the Tenants tab groups (AJCore_RA_Rentec::RENTEC_PICKER_*).
-	 */
+	/** Group UPOS and SCPB together and keep other commercial rentals separate. */
 	private static function kind( array $raw, $pid ) {
+		if ( self::hidden( $raw, $pid ) ) {
+			return '';
+		}
 		$key   = static function ( $name ) {
 			return preg_replace( '/[^a-z0-9]/', '', strtolower( (string) $name ) );
 		};
@@ -116,7 +112,7 @@ class AJCore_RA_Insurance {
 		$commercial = false;
 		for ( $up = (string) $pid, $depth = 0; '' !== $up && isset( $raw[ $up ] ) && $depth < 10; $up = self::sub_of( $raw[ $up ] ), $depth++ ) {
 			$name = $key( $raw[ $up ]['nickname'] ?? '' );
-			if ( '' !== $suite && $name === $suite ) {
+			if ( 'scpb' === $name || ( '' !== $suite && $name === $suite ) ) {
 				return 'commercial';
 			}
 			if ( isset( $named[ $name ] ) ) {
@@ -126,7 +122,7 @@ class AJCore_RA_Insurance {
 				$commercial = true;
 			}
 		}
-		return $commercial ? '' : 'residential';
+		return $commercial ? 'commercial_other' : 'residential';
 	}
 
 	/**
@@ -227,7 +223,15 @@ class AJCore_RA_Insurance {
 				$pid  = '';
 				$best = '';
 				foreach ( (array) ( $t['properties'] ?? array() ) as $tp ) {
-					if ( is_array( $tp ) && ! empty( $tp['property_id'] ) && empty( $tp['move_out'] ) && ( '' === $pid || strcmp( (string) ( $tp['move_in'] ?? '' ), $best ) > 0 ) ) {
+					if ( ! is_array( $tp ) || empty( $tp['property_id'] ) ) {
+						continue;
+					}
+					// Same occupancy rule as Rentec Tenants. Lease expiry alone does not mean moved out.
+					$out_date = substr( (string) ( $tp['move_out'] ?? '' ), 0, 10 );
+					if ( ! empty( $out_date ) && '0000-00-00' !== $out_date && $out_date < $today ) {
+						continue;
+					}
+					if ( '' === $pid || strcmp( (string) ( $tp['move_in'] ?? '' ), $best ) > 0 ) {
 						$best = (string) ( $tp['move_in'] ?? '' );
 						$pid  = (string) $tp['property_id'];
 					}
@@ -240,7 +244,7 @@ class AJCore_RA_Insurance {
 				}
 				$kind = self::kind( $raw, $pid );
 				if ( '' === $kind ) {
-					continue; // virtual office, SCPB, other commercial: no insurance tracked
+					continue; // Excluded Rentec program.
 				}
 				// Rentec Tenants uses address2 or the unit nickname even when the unit has a street.
 				$suite = '';
