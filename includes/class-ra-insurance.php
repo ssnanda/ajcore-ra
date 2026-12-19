@@ -5,6 +5,8 @@
  *  - tenants:    current residential, UPOS, SCPB and other commercial tenants, excluding service programs.
  *  - owners:     every Rentec owner with the homes and buildings they own.
  *  - properties: every home and building (units collapse to their building: a policy covers the building), with its owner.
+ *  - former:     tenants who moved out or were archived, with the last home they had (same programs left out as for tenants).
+ *  - places:     every home, building and unit on its own, so a policy of a former tenant can be filed on the unit.
  *
  * Each tenant also carries owner_key (the owner of their unit), so the upload link can use that owner's domain.
  * Keys: tenant "renter:<account>:<renter_id>", owner "owner:<account>:<owner_id>", property "<account>:<property_id>".
@@ -148,8 +150,30 @@ class AJCore_RA_Insurance {
 		return false;
 	}
 
+	/** Adds a tenant who moved out to $out['former'], with their last home ($lease_pid: from their newest lease, the fallback). */
+	private static function add_former( array &$out, $acct, array $raw, array $info, array $t, $lease_pid ) {
+		$pid  = '';
+		$best = '';
+		foreach ( (array) ( $t['properties'] ?? array() ) as $tp ) {
+			if ( is_array( $tp ) && ! empty( $tp['property_id'] ) && ( '' === $pid || strcmp( (string) ( $tp['move_in'] ?? '' ), $best ) > 0 ) ) {
+				$best = (string) ( $tp['move_in'] ?? '' );
+				$pid  = (string) $tp['property_id'];
+			}
+		}
+		$pid = '' !== $pid ? $pid : (string) $lease_pid;
+		if ( '' === $pid || ! isset( $info[ $pid ] ) || '' === self::kind( $raw, $pid ) ) {
+			return;
+		}
+		$out['former'][] = array(
+			'key'            => 'renter:' . $acct . ':' . $t['renter_id'],
+			'name'           => self::name( $t ),
+			'property_key'   => $acct . ':' . $pid,
+			'property_label' => $info[ $pid ]['label'],
+		);
+	}
+
 	public static function parties( $in ) {
-		$out = array( 'tenants' => array(), 'owners' => array(), 'properties' => array(), 'note' => '' );
+		$out = array( 'tenants' => array(), 'owners' => array(), 'properties' => array(), 'former' => array(), 'places' => array(), 'note' => '' );
 		try {
 			$props_by_acct  = AJCore_RA_Rentec::rows_for_sync( 'properties' );
 			$tenant_accts   = AJCore_RA_Rentec::rows_for_sync( 'tenants' );
@@ -205,21 +229,35 @@ class AJCore_RA_Insurance {
 				if ( ! $i['is_unit'] && ! self::hidden( $raw, $id ) ) { // every building except VO / Alliance / Registered Agent programs
 					$out['properties'][] = array( 'key' => $acct . ':' . $id, 'label' => $i['label'], 'owner_key' => $i['owner'], 'ids' => $ids[ $id ] ?? array( (string) $id ) );
 				}
+				if ( ! self::hidden( $raw, $id ) ) { // multi: a building with units, so not one home
+					$out['places'][] = array( 'key' => $acct . ':' . $id, 'label' => $i['label'], 'building' => $acct . ':' . $i['building'], 'multi' => ! $i['is_unit'] && count( $ids[ $id ] ?? array() ) > 1 );
+				}
 			}
 
 			// Current leases by tenant (the fallback when the tenant record lists no unit).
 			$leases = array();
+			$past   = array(); // renter id => array( lease start, property id ): the newest lease, also when it has ended
 			foreach ( (array) ( $lease_accts[ $acct ]['rows'] ?? array() ) as $l ) {
 				$end = substr( (string) ( $l['lease_end'] ?? '' ), 0, 10 );
+				if ( is_array( $l ) && ! empty( $l['renter_id'] ) && ! empty( $l['property_id'] ) ) {
+					$begin = (string) ( $l['lease_begin'] ?? '' );
+					if ( ! isset( $past[ (string) $l['renter_id'] ] ) || strcmp( $begin, $past[ (string) $l['renter_id'] ][0] ) > 0 ) {
+						$past[ (string) $l['renter_id'] ] = array( $begin, (string) $l['property_id'] );
+					}
+				}
 				if ( is_array( $l ) && ! empty( $l['renter_id'] ) && ! empty( $l['property_id'] ) && ( '' === $end || $end >= $today ) ) {
 					$leases[ (string) $l['renter_id'] ] = (string) $l['property_id'];
 				}
 			}
 			foreach ( (array) ( $tenant_accts[ $acct ]['rows'] ?? array() ) as $t ) {
-				if ( ! is_array( $t ) || empty( $t['renter_id'] ) || ! empty( $t['archived'] ) ) {
+				if ( ! is_array( $t ) || empty( $t['renter_id'] ) ) {
 					continue;
 				}
 				$rid  = (string) $t['renter_id'];
+				if ( ! empty( $t['archived'] ) ) {
+					self::add_former( $out, $acct, $raw, $info, $t, $past[ $rid ][1] ?? '' );
+					continue;
+				}
 				$pid  = '';
 				$best = '';
 				foreach ( (array) ( $t['properties'] ?? array() ) as $tp ) {
@@ -239,8 +277,9 @@ class AJCore_RA_Insurance {
 				if ( '' === $pid ) {
 					$pid = $leases[ $rid ] ?? '';
 				}
-				if ( '' === $pid ) {
-					continue; // not living anywhere now
+				if ( '' === $pid ) { // not living anywhere now
+					self::add_former( $out, $acct, $raw, $info, $t, $past[ $rid ][1] ?? '' );
+					continue;
 				}
 				$kind = self::kind( $raw, $pid );
 				if ( '' === $kind ) {
