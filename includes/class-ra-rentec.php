@@ -4593,8 +4593,16 @@ class AJCore_RA_Rentec {
 			@media (max-width:700px){.ajra-grid{grid-template-columns:1fr}}
 		</style>
 		<div id="ajra-rentec-app"><p><?php esc_html_e( 'Loading…', 'ajcore-ra' ); ?></p></div>
-		<script>window.AJRA_RENTEC = <?php echo wp_json_encode( array( 'base' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/rentec' ), 'leases' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/suite-leases' ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'ops' => untrailingslashit( (string) apply_filters( 'ajcore_ops_url', get_option( 'ajcore_ops_url', 'https://ops.ncllcagents.com' ) ) ) ) ); ?>;</script>
+		<script>window.AJRA_RENTEC = <?php echo wp_json_encode( array( 'base' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/rentec' ), 'leases' => rest_url( AJCore_Extensions::rest_namespace() . '/ops/suite-leases' ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'ops' => self::ops_url() ) ); ?>;</script>
 		<script src="<?php echo esc_url( plugin_dir_url( dirname( __DIR__ ) . '/ajcore-ra.php' ) . 'assets/rentec-workspace.js?ver=' . (int) @filemtime( $file ) ); ?>"></script>
 		<?php
+	}
+
+	/** AJOps address from AJCore's settings; '' = not set, and the links to AJOps stay hidden. */
+	private static function ops_url() {
+		$url = function_exists( 'ajcore_get_ops_url' )
+			? ajcore_get_ops_url()
+			: apply_filters( 'ajcore_ops_url', get_option( 'ajcore_ops_url', '' ) ); // AJCore without the AJOps URL setting
+		return untrailingslashit( trim( (string) $url ) );
 	}
 }

@@ -6,6 +6,10 @@
 (function () {
 	'use strict';
 	var cfg = window.AJRA_RENTEC || {};
+	/** A link into AJOps. Without an AJOps address (AJCore › Settings › Integrations) only `plain` is shown. */
+	function opsLink(path, inner, attrs, plain) {
+		return cfg.ops ? '<a' + (attrs || '') + ' href="' + esc(cfg.ops + path) + '" target="_blank" rel="noopener">' + inner + '</a>' : plain;
+	}
 	var root = document.getElementById('ajra-rentec-app');
 	if (!root || !cfg.base) { return; }
 
@@ -329,7 +333,7 @@
 			var n = homes.filter(function (m) { return inFilter(t[0], m.some(isBehind), m.map(caseOf).filter(Boolean)); }).length;
 			return tile(t[0], t[1], ready && state.cases ? n : '–', t[0] === 'due' && n > 0);
 		}).join('') + '</div>' + (state.casesError ? '<div role="alert" class="ajra-bad">' + esc(state.casesError) + '</div>'
-			: (state.cases ? '' : '<div class="description">Case status comes from AJOps: <a href="' + esc(cfg.ops) + '/rentec?resource=tenants" target="_blank" rel="noopener">open Tenants there once ↗</a></div>'));
+			: (state.cases ? '' : '<div class="description">Case status comes from AJOps' + opsLink('/rentec?resource=tenants', 'open Tenants there once ↗', '', '').replace(/^(?=.)/, ': ') + '</div>'));
 	}
 	/** [name, households the view would show], Residential first. */
 	function tenantGroups() {
@@ -415,7 +419,7 @@
 	function tenantActions() {
 		var rows = pickedRows();
 		if (!rows.length) { return ''; }
-		return '<strong>' + rows.length + ' selected</strong><a class="button button-primary" href="' + esc(cfg.ops) + '/rentec?resource=tenants" target="_blank" rel="noopener" title="Cases are kept in AJOps">Update status ↗</a><button type="button" class="button button-primary" id="ajra-notice"' + (state.checking ? ' disabled' : '') + '>' + (state.checking ? 'Checking balances…' : 'Send Late Rent Notice') + '</button><button type="button" class="button-link" id="ajra-unpick">Clear</button>';
+		return '<strong>' + rows.length + ' selected</strong>' + opsLink('/rentec?resource=tenants', 'Update status ↗', ' class="button button-primary" title="Cases are kept in AJOps"', '') + '<button type="button" class="button button-primary" id="ajra-notice"' + (state.checking ? ' disabled' : '') + '>' + (state.checking ? 'Checking balances…' : 'Send Late Rent Notice') + '</button><button type="button" class="button-link" id="ajra-unpick">Clear</button>';
 	}
 	/** Lines of the list as households: one notice names and emails everyone Rentec links together. `checks`: their ledger balances by tenantKey. */
 	function noticeHouseholds(lines, checks) {
@@ -572,7 +576,8 @@
 		}
 		if (f === '_case') {
 			var holder = caseHolder(r), c = holder && caseOf(holder), due = c ? caseDue(c) : '';
-			return c ? '<a href="' + esc(cfg.ops) + '/rentec?resource=eviction&amp;tenant=' + encodeURIComponent(tenantKey(holder)) + '" target="_blank" rel="noopener">' + (due ? '<span class="ajra-due">' + due + '</span>' : '') + esc(caseText(c)) + '</a>' : '—';
+			var status = c ? (due ? '<span class="ajra-due">' + due + '</span>' : '') + esc(caseText(c)) : '';
+			return c ? opsLink('/rentec?resource=eviction&tenant=' + encodeURIComponent(tenantKey(holder)), status, '', status) : '—';
 		}
 		if (def.filter === 'tenants' && MEMBER_FIELDS.indexOf(f) > -1 && membersOf(r).length > 1) {
 			// A line each, at the same height in every column; a double-click opens that tenant.
@@ -626,7 +631,7 @@
 			var name = l.customer_name || l.customer_id || ('Tenant #' + l.renter_id), left = l.days_left;
 			var color = { 'Moving out': 'red', 'Moved out': 'gray', 'Moving in': 'blue' }[l.status] || 'green';
 			return '<tr><td><strong>' + esc(l.suite) + '</strong>' + (l.address && l.address !== l.suite ? '<small>' + esc(l.address) + '</small>' : '') + '</td>' +
-				'<td class="ajra-client">' + (l.kind === 'residential' ? tenant(l, l.renter_id, name) : '<a href="' + esc(cfg.ops) + '/customers/' + encodeURIComponent(l.customer_id) + '" target="_blank" rel="noopener">' + esc(name) + '</a>') +
+				'<td class="ajra-client">' + (l.kind === 'residential' ? tenant(l, l.renter_id, name) : opsLink('/customers/' + encodeURIComponent(l.customer_id), esc(name), '', esc(name))) +
 				(l.roommates || []).map(function (p) { return tenant(l, p.renter_id, p.name); }).join('') + '</td>' +
 				'<td>' + (l.status ? pill(l.status, color) : '—') + '</td><td>' + day(l.move_in) + '</td><td>' + day(l.lease_start) + '</td><td>' + (l.lease_end ? day(l.lease_end) : 'Ongoing') + '</td>' +
 				'<td>' + (left === null ? '—' : (left < 0 ? pill('ended ' + -left + 'd ago', 'red') : (isDue(l) ? pill(left + ' days', 'yellow') : left + ' days'))) + '</td>' +
