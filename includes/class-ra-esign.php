@@ -1558,6 +1558,9 @@ class AJCore_RA_Esign {
 			'date.year2'             => 'Today — year (2 digits)',
 			'company'                => 'This site\'s business name',
 		);
+		if ( class_exists( 'AJCore_RA_Onboarding' ) ) {
+			$c += AJCore_RA_Onboarding::merge_field_catalog(); // RA / LLC Setup onboarding answers
+		}
 		return $c;
 	}
 
@@ -1730,6 +1733,9 @@ class AJCore_RA_Esign {
 					$v['mailbox.id_issuer']  = (string) $prow['id_issuer'];
 				}
 			}
+		}
+		if ( '' !== $id && class_exists( 'AJCore_RA_Onboarding' ) ) {
+			$v = array_merge( $v, AJCore_RA_Onboarding::merge_values( $id ) );
 		}
 		foreach ( self::our_details() as $k => $val ) {
 			$v[ 'our.' . $k ] = $val;

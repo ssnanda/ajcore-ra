@@ -119,6 +119,14 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 42. [x] AJOps customer → **Onboard Virtual Office** (shown for Virtual Office customers; RA Authorization is hidden unless they also have Registered Agent): emails a private link on the customer's own site for photo ID, proof of address and USPS Form 1583, signed at the office or notarized (2026-12-16, untested).
 43. [x] Uploads go to the customer's Files on the Master and are linked on the Mailbox / VO Profile; Form 1583 moves to Sent, then Received. Staff set Notarized / complete (2026-12-16, untested).
 
+## Registered Agent + LLC Setup onboarding
+
+59. [x] AJOps customer → **Onboard Registered Agent** / **Onboard LLC Setup**: private link like the VO one, answers autosave so the customer can come back (`class-ra-onboarding.php`, table `aj_ra_onboarding`). RA asks existing or new entity, entity name, members (name + mailing address), then current agent (existing), signer, company mailing address, filing choice. LLC Setup: names, members, management, contact (2026-12-23, untested).
+60. [x] Company mailing address → Stripe `shipping`; AJOps and AJOpsiOS show Billing and Mailing addresses, editable in AJOps (2026-12-23, untested).
+61. [x] Staff panel "Onboarding Answers" on the AJOps customer page; "We file: invoice filing fee" badge when the customer wants us to file (2026-12-23, untested).
+62. [ ] NC change of registered agent PDF as an E-Sign template: place `{{onboarding.*}}` boxes once in the template editor, signers Client + Registered Agent. Signed copy already goes to the customer's Files and email.
+63. [ ] LLC Setup: fill the NC Articles of Organization from the answers (collect only for now).
+
 ## Tenants: overdue rent
 
 44. [x] Tenants, same in AJOps and wp-admin: group checkboxes (Residential, UPOS, UPOS_VO, SCPB…), Active tenants only, full address with unit, Overdue rent / Any balance / All tenants, checkboxes, Rent Overdue and Last Notice columns. Ledgers are read only on a click, for the chosen group (2026-12-16, untested).
