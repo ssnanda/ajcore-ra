@@ -387,6 +387,33 @@ class AJCore_RA_Property_Match {
 	}
 
 	/**
+	 * Condos kept as homes with the unit in the street number: "127 Orchard Trace Ln Apt 7" on a paper is Rentec's
+	 * "127-7 Orchard Trace Ln". $cand: the street address without the unit. null = no such homes at this address;
+	 * false = there are, but not this unit (or the text names none and there are several); else the property.
+	 */
+	private static function condo( $cand, $text ) {
+		$parts = preg_split( '/\s+/', trim( $cand ), 2 );
+		$want  = self::tokens( $parts[1] ?? '' );
+		$units = array();
+		foreach ( self::properties() as $p ) {
+			if ( preg_match( '/^(\d+)\s*-\s*([a-z0-9]+)\s+(.+)$/i', $p['street'], $m ) && $m[1] === $parts[0] && self::tokens( $m[3] ) === $want ) {
+				$units[ ltrim( strtolower( $m[2] ), '0' ) ][] = $p;
+			}
+		}
+		if ( ! $units ) {
+			return null;
+		}
+		$at = implode( '\s+', array_map( static function ( $w ) {
+			return preg_quote( $w, '/' );
+		}, preg_split( '/\s+/', rtrim( trim( $cand ), '.' ) ) ) );
+		if ( ! preg_match( '/\b' . $at . '\b[\s.,]*(?:(?:apartment|apt|unit|suite|ste|condo)\b[.\s]*#?|#)\s*([a-z0-9]+)\b/i', $text, $m ) ) {
+			return 1 === count( $units ) && 1 === count( reset( $units ) ) ? reset( $units )[0] : false;
+		}
+		$hit = $units[ ltrim( strtolower( $m[1] ), '0' ) ] ?? array();
+		return 1 === count( $hit ) ? $hit[0] : false;
+	}
+
+	/**
 	 * The one Rentec property (or building) whose street address appears in the text, or null when none / several different ones.
 	 */
 	public static function find_in_text( $text ) {
@@ -402,6 +429,10 @@ class AJCore_RA_Property_Match {
 			return self::collapse( $hits, $hay );
 		}
 		foreach ( self::addresses_in_text( $text ) as $cand ) {
+			$condo = self::condo( $cand, (string) $text );
+			if ( null !== $condo ) {
+				return $condo ? $condo : null; // the building's units are in Rentec one by one: that unit, never a neighbour
+			}
 			$m = self::match_tag( $cand );
 			if ( $m ) {
 				return $m;
