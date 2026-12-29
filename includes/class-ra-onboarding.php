@@ -71,6 +71,7 @@ class AJCore_RA_Onboarding {
 	/** Choice fields: value => wording on the page. */
 	public static function choices() {
 		return array(
+			'meet'        => array( 'phone' => 'By phone', 'office' => 'In person at ' . self::office() ),
 			'forming'     => array(
 				'existing' => 'Existing entity: it is already registered. Change its registered agent to you.',
 				'new'      => 'New entity: I am forming it and will name you as registered agent.',
@@ -148,6 +149,9 @@ class AJCore_RA_Onboarding {
 		$missing = array();
 		if ( 'llc' === $kind && '' === $a['appt1'] . $a['appt2'] . $a['appt3'] ) {
 			$missing[] = 'a time for your appointment';
+		}
+		if ( 'llc' === $kind && '' === $a['meet'] ) {
+			$missing[] = 'whether to meet by phone or in person';
 		}
 		if ( '' === $a['signer_name'] ) {
 			$missing[] = 'your name';
@@ -311,7 +315,7 @@ class AJCore_RA_Onboarding {
 			'to'              => __( 'Email on the customer record.', 'ajcore-ra' ),
 			'fixed'           => $ra
 				? __( 'Sent from AJOps. Always has the Answer Questions button (private link, no login). Lines starting with "- " become the checklist. Tokens: {name}, {site_name}, {phone}.', 'ajcore-ra' )
-				: __( 'Sent from AJOps. Always has the Choose Appointment Times button (private link, no login). Customers without Registered Agent service also get the "separate service" box. Lines starting with "- " become the checklist. Tokens: {name}, {site_name}, {phone}.', 'ajcore-ra' ),
+				: __( 'Sent from AJOps. Always has the Choose Appointment Times button (private link, no login). Customers without Registered Agent service also get the "separate service" box. Lines starting with "- " become the checklist. Tokens: {name}, {site_name}, {phone}, {office}.', 'ajcore-ra' ),
 			'default_subject' => $ra ? __( 'Registered agent setup: a few questions', 'ajcore-ra' ) : __( 'Schedule your LLC setup appointment', 'ajcore-ra' ),
 			'default_heading' => $ra ? __( 'Let’s set up your registered agent service', 'ajcore-ra' ) : __( 'Let’s schedule your LLC setup appointment', 'ajcore-ra' ),
 			'default_body'    => $ra
@@ -326,6 +330,7 @@ class AJCore_RA_Onboarding {
 				: array(
 					__( 'Hi {name},', 'ajcore-ra' ),
 					__( 'Thank you for choosing {site_name} to form your LLC. The next step is a short appointment to go over your filing. Use the button to send us up to three times that work for you, and we will contact you to confirm one. No login is needed.', 'ajcore-ra' ),
+					__( 'We can meet by phone or in person at our office: {office}.', 'ajcore-ra' ),
 					__( '- The name you want for the LLC, with two backups', 'ajcore-ra' ),
 					__( '- The full name and mailing address of each member', 'ajcore-ra' ),
 					__( '- Who will be the registered agent', 'ajcore-ra' ),
@@ -370,6 +375,10 @@ class AJCore_RA_Onboarding {
 		return false;
 	}
 
+	private static function office() {
+		return class_exists( 'AJCore_RA_VO_Onboarding' ) ? AJCore_RA_VO_Onboarding::OFFICE : '';
+	}
+
 	/** @return array|WP_Error Assembled email, not sent. */
 	private static function build( $customer_id, $kind, $url ) {
 		$admin = self::admin();
@@ -393,7 +402,7 @@ class AJCore_RA_Onboarding {
 			$sender['from_name'] = $brand['site_name'];
 		}
 		$name   = '' !== trim( (string) $customer->name ) ? (string) $customer->name : (string) $customer->email;
-		$tokens = array( '{name}' => $name, '{site_name}' => $brand['entity_name'], '{phone}' => self::phone() );
+		$tokens = array( '{name}' => $name, '{site_name}' => $brand['entity_name'], '{phone}' => self::phone(), '{office}' => self::office() );
 		$subject = ! empty( $settings[ $key . '_subject' ] ) ? sanitize_text_field( (string) $settings[ $key . '_subject' ] ) : $template['default_subject'];
 		$copy    = $kit['copy']( $settings, $key . '_heading', $key . '_body', $template['default_heading'], $template['default_body'], $tokens );
 		$ra       = 'ra' === $kind;
@@ -533,6 +542,7 @@ class AJCore_RA_Onboarding {
 				return self::time_text( $a[ $key ] ?? '' );
 			}, array_keys( self::time_fields() ) ) );
 			$add( 'Appointment times', implode( ' · ', $times ) );
+			$add( 'Meeting', $pick( 'meet', 'meet' ) );
 			$add( 'LLC name', $a['name1'] ?? '' );
 			$add( 'Backup names', implode( ' · ', array_filter( array( $a['name2'] ?? '', $a['name3'] ?? '' ) ) ) );
 			$add( 'Management', $pick( 'management', 'management' ) );
@@ -819,6 +829,7 @@ class AJCore_RA_Onboarding {
 					<?php foreach ( self::time_fields() as $key => $label ) : ?>
 						<label class="field"><?php echo esc_html( $label ); ?><input type="datetime-local" name="<?php echo esc_attr( $key ); ?>" value="<?php echo esc_attr( (string) ( $a[ $key ] ?? '' ) ); ?>"<?php echo 'appt1' === $key ? ' required' : ''; ?>></label>
 					<?php endforeach; ?>
+					<?php echo self::radios( 'meet', $a, true ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 				</section>
 				<section class="card">
 					<?php echo $h2( 'LLC name' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
