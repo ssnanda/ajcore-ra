@@ -30,6 +30,7 @@ add_filter( 'ajcore_service_status_pipelines', 'ajcore_ra_service_status_pipelin
 add_filter( 'ajcore_service_request_product_type', 'ajcore_ra_service_request_product_type', 10, 3 );
 add_filter( 'ajcore_service_request_types', 'ajcore_ra_service_request_types' );
 add_filter( 'ajcore_service_request_quick_actions', 'ajcore_ra_pllc_quick_actions', 10, 4 );
+add_filter( 'ajcore_service_request_quick_actions', 'ajcore_ra_llc_quick_actions', 10, 4 );
 add_filter( 'ajcore_service_request_action_map', 'ajcore_ra_action_map' );
 add_filter( 'ajcore_service_request_waiting_statuses', function ( $s ) { $s[] = 'waiting_licensing_board'; return $s; } );
 add_filter( 'ajcore_customer_billing_types', 'ajcore_ra_customer_billing_types' );
@@ -366,6 +367,7 @@ function ajcore_ra_portal_menu_compliance_on( $items ) {
 /** Registered Agent / LLC / Virtual Office request statuses (AJCore ships only the generic ones). */
 function ajcore_ra_service_status_labels( $labels ) {
 	$ra = array(
+		'meeting_offered'         => __( 'Meeting Offered', 'ajcore-ra' ), // set by itself when the LLC Setup Appointment email goes out
 		'sosnc_filing'            => __( 'Filed with SOS/NC', 'ajcore-ra' ),
 		'llc_documents_emailed'   => __( 'LLC Documents Emailed', 'ajcore-ra' ),
 		'signing_cmra'            => __( 'Signing CMRA', 'ajcore-ra' ),
@@ -391,7 +393,7 @@ function ajcore_ra_service_status_labels( $labels ) {
 /** Fixed forward pipelines per Registered Agent product. */
 function ajcore_ra_service_status_pipelines( $sets ) {
 	// This bundle always includes a year of Registered Agent service, so it settles into "active" like a standalone subscription.
-	$sets['llc_setup']                     = array( 'new', 'welcome', 'meeting_scheduled', 'sosnc_filing', 'llc_documents_emailed', 'active', 'cancelled' );
+	$sets['llc_setup']                     = array( 'new', 'welcome', 'meeting_offered', 'meeting_scheduled', 'sosnc_filing', 'llc_documents_emailed', 'active', 'cancelled' );
 	// Always bundled with a Virtual Office subscription; settles into "active" once the one-time proof setup is done.
 	$sets['virtual_office_setup']          = array( 'new', 'welcome', 'signing_cmra', 'id_proof_needed', 'address_proof_needed', 'active', 'cancelled' );
 	// Buying this subscription means one thing: get the CMRA signed, then it is active.
@@ -479,6 +481,14 @@ function ajcore_ra_pllc_quick_actions( $actions, $request, $product_type, $servi
 	if ( in_array( $service_status, array( 'new', '', 'welcome', 'under_review' ), true ) && ! empty( $actions ) ) {
 		// AJ Core builds its generic buttons for this type (Start Review, ...); a PLLC goes to the licensing board instead.
 		return array( 'wait_licensing_board' => __( 'Waiting on Licensing Board', 'ajcore-ra' ) ) + array_diff_key( $actions, array_flip( array( 'under_review', 'pending_customer', 'pending_agent', 'complete', 'update_sosn' ) ) );
+	}
+	return $actions;
+}
+
+/** Next step after an LLC Setup appointment was offered: schedule it (AJ Core knows the action, not this status). */
+function ajcore_ra_llc_quick_actions( $actions, $request, $product_type, $service_status ) {
+	if ( 'llc_setup' === $product_type && 'meeting_offered' === $service_status && is_array( $actions ) && in_array( sanitize_key( (string) ( $request->status ?? '' ) ), array( 'paid', 'completed', 'active' ), true ) ) {
+		return array( 'schedule_meeting' => __( 'Schedule Meeting', 'ajcore-ra' ) ) + $actions;
 	}
 	return $actions;
 }

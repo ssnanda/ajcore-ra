@@ -496,7 +496,28 @@ class AJCore_RA_Onboarding {
 			$db->update( self::table(), array( 'sent_at' => $link->sent_at ), array( 'id' => $link->id ) );
 			return new WP_Error( 'onboarding_failed', __( 'The onboarding email could not be sent.', 'ajcore-ra' ) );
 		}
+		if ( 'llc' === $kind ) {
+			self::mark_meeting_offered( $customer_id );
+		}
 		return true;
+	}
+
+	/** Moves the customer's paid LLC Setup requests from New / Welcome to Meeting Offered; later steps stay as they are. */
+	private static function mark_meeting_offered( $customer_id ) {
+		$admin = self::admin();
+		$kit   = AJCore_Extensions::rest_toolkit();
+		$db    = self::db();
+		$table = $kit['portal_table']( 'aj_portal_service_requests' );
+		if ( ! $admin || ! $kit['table_exists']( $db, $table ) ) {
+			return;
+		}
+		$rows = $db->get_results( $db->prepare( "SELECT * FROM `{$table}` WHERE stripe_customer_id = %s AND status IN ('paid','completed','active') AND (service_status IS NULL OR service_status IN ('','new','welcome'))", $customer_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+		foreach ( (array) $rows as $row ) {
+			// Only the LLC Setup workflow has this step.
+			if ( isset( $admin->get_service_request_service_status_options_for_ops( $row )['meeting_offered'] ) ) {
+				$admin->update_service_request_from_ops( (int) $row->id, array( 'service_status' => 'meeting_offered', 'note' => __( 'LLC Setup Appointment email sent.', 'ajcore-ra' ) ) );
+			}
+		}
 	}
 
 	private static function notify_staff( $link, array $a ) {

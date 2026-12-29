@@ -127,6 +127,7 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 62. [ ] NC change of registered agent PDF as an E-Sign template: place `{{onboarding.*}}` boxes once in the template editor, signers Client + Registered Agent. Signed copy already goes to the customer's Files and email.
 63. [ ] LLC Setup: fill the NC Articles of Organization from the answers (collect only for now).
 77. [x] **Onboard LLC Setup** is now **LLC Setup Appointment**: the email asks for up to three appointment times (same link and saved answers; only times and contact details are required), and customers without Registered Agent get a "separate service" box. The button also shows for one-time LLC Setup purchases, AJOps and AJOpsiOS (2026-12-29, untested).
+78. [x] LLC Setup workflow: new **Meeting Offered** step between Welcome and Meeting Scheduled, set by itself when the LLC Setup Appointment email goes out (2026-12-29, untested).
 
 ## Tenants: overdue rent
 
