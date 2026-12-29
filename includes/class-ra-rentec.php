@@ -1568,7 +1568,7 @@ class AJCore_RA_Rentec {
 			}
 			$clean = array( 'date' => $case['date'] );
 			$stage = is_array( $case['stage'] ?? null ) ? $case['stage'] : array();
-			if ( in_array( $stage['status'] ?? '', array( 'continued', 'judgment', 'writ', 'hold', 'dismissed', 'closed' ), true ) ) {
+			if ( in_array( $stage['status'] ?? '', array( 'continued', 'judgment', 'writ', 'lockout', 'hold', 'dismissed', 'closed' ), true ) ) {
 				$clean['stage'] = array( 'status' => $stage['status'] );
 				foreach ( array( 'from', 'judged' ) as $field ) {
 					if ( $is_date( $stage[ $field ] ?? null ) ) {

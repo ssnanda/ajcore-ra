@@ -276,15 +276,15 @@
 		return out;
 	}
 	function todayKey() { return new Date().toLocaleDateString('sv-SE'); }
-	function caseKind(c) { var s = c.stage ? c.stage.status : ''; return ['judgment', 'writ', 'hold'].indexOf(s) > -1 ? s : (s === 'dismissed' || s === 'closed' ? 'closed' : 'court'); }
+	function caseKind(c) { var s = c.stage ? c.stage.status : ''; return ['judgment', 'writ', 'lockout', 'hold'].indexOf(s) > -1 ? s : (s === 'dismissed' || s === 'closed' ? 'closed' : 'court'); }
 	function isOpen(c) { return !!c && caseKind(c) !== 'closed'; }
-	/** The date has come: a result to record, a writ to file or a decision to make. */
+	/** The date has come: a result to record, a writ to file, a decision to make or a padlocked case to close. */
 	function caseDue(c) {
 		var kind = caseKind(c), t = todayKey();
-		return kind === 'court' && c.date < t ? 'Result needed' : (kind === 'judgment' && c.date <= t ? 'File writ' : (kind === 'hold' && c.date <= t ? 'Decide' : ''));
+		return kind === 'court' && c.date < t ? 'Result needed' : (kind === 'judgment' && c.date <= t ? 'File writ' : (kind === 'hold' && c.date <= t ? 'Decide' : (kind === 'lockout' && c.date < t ? 'Close case' : '')));
 	}
 	function shortDate(d) { return d === 'new-filing' ? 'New filing · no date yet' : new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); }
-	/** ", 9:00 AM · Courtroom 5A" after a court date; '' when neither is known. */
+	/** ", 9:00 AM · Courtroom 5A" after a court or padlocking date; '' when neither is known. */
 	function hearingText(c) {
 		var t = c.time ? new Date('2000-01-01T' + c.time + ':00').toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
 		var s = [t, c.room ? 'Courtroom ' + c.room : ''].filter(Boolean).join(' · ');
@@ -295,6 +295,7 @@
 		switch (caseKind(c)) {
 			case 'judgment': return judged + 'file writ ' + shortDate(c.date);
 			case 'writ': return 'Writ filed ' + shortDate(c.date);
+			case 'lockout': return 'Padlocking ' + shortDate(c.date) + hearingText(c);
 			case 'hold': return judged + (judged ? 'giving' : 'Giving') + ' time to ' + shortDate(c.date);
 			case 'closed': return s.status === 'dismissed' ? (c.date === 'new-filing' ? 'Dismissed' : 'Dismissed · court ' + shortDate(c.date)) : (s.judged ? 'Closed · judgment ' + shortDate(s.judged) : 'Closed');
 			default: return c.date === 'new-filing' ? 'New filing' : (s.status === 'continued' ? 'Continued to ' : 'Court ') + shortDate(c.date) + hearingText(c);
@@ -320,7 +321,7 @@
 	function loadCases() {
 		return api('/cases').then(function (b) { state.cases = b.cases || null; state.casesError = ''; renderTenants(); }).catch(function (e) { state.casesError = e.message; renderTenants(); });
 	}
-	var TILES = [['none', 'No case yet'], ['due', 'Action due'], ['hold', 'Giving time'], ['court', 'Court'], ['judgment', 'Judgment'], ['writ', 'Writ filed']];
+	var TILES = [['none', 'No case yet'], ['due', 'Action due'], ['hold', 'Giving time'], ['court', 'Court'], ['judgment', 'Judgment'], ['writ', 'Writ filed'], ['lockout', 'Padlocking']];
 	/** Counted per household, and not narrowed by the search or the columns. */
 	function caseTiles() {
 		var ticked = activeGroups(), homes = byHousehold(state.rows.filter(function (r) { return isActive(r) && inGroups(r, ticked); })), ready = state.rows.length > 0;
