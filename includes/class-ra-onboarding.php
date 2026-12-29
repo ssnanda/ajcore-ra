@@ -1,11 +1,14 @@
 <?php
 /**
  * Registered Agent and LLC Setup onboarding: one private link per customer and kind, no login (same idea as
- * AJCore_RA_VO_Onboarding). AJOps → customer → "Onboard Registered Agent" / "Onboard LLC Setup" emails the link.
+ * AJCore_RA_VO_Onboarding). AJOps → customer → "Onboard Registered Agent" / "LLC Setup Appointment" emails the link.
  *
  * The page collects what staff need to fill the NC change of registered agent statement (RA) or the Articles of
  * Organization (LLC Setup). RA asks first whether the entity exists or is new, then its name, then the members (name
  * and mailing address each). LLC Setup is always a new entity, so it only captures details: names, members, contact.
+ * The LLC Setup email is about booking the appointment: the page asks for up to three times first, and only the times
+ * and contact details are required (the rest can be settled at the appointment). Staff confirm the time themselves.
+ * Customers without Registered Agent service are reminded in that email that it is a separate service.
  * Both also ask who signs, the company mailing address, and (existing entity) how the change form gets filed.
  *
  *  - Answers are kept per customer and kind in aj_ra_onboarding (portal DB) and autosave as the customer types
@@ -54,7 +57,7 @@ class AJCore_RA_Onboarding {
 	private static function kinds() {
 		return array(
 			'ra'  => array( 'title' => 'Registered Agent setup', 'label' => 'Registered Agent Onboarding' ),
-			'llc' => array( 'title' => 'LLC setup', 'label' => 'LLC Setup Onboarding' ),
+			'llc' => array( 'title' => 'LLC setup appointment', 'label' => 'LLC Setup Appointment' ),
 		);
 	}
 
@@ -95,6 +98,17 @@ class AJCore_RA_Onboarding {
 		);
 	}
 
+	/** Appointment times the customer offers (LLC Setup), Eastern time as typed: "2027-01-05T10:30". */
+	private static function time_fields() {
+		return array( 'appt1' => 'First choice', 'appt2' => 'Second choice (optional)', 'appt3' => 'Third choice (optional)' );
+	}
+
+	/** "2027-01-05T10:30" as "Tue, Jan 5, 2027, 10:30 AM"; '' when empty. No time zone conversion. */
+	private static function time_text( $value ) {
+		$d = DateTime::createFromFormat( '!Y-m-d\TH:i', (string) $value );
+		return $d ? $d->format( 'D, M j, Y, g:i A' ) : '';
+	}
+
 	/** @return array Clean answers from a posted form (choices outside the lists are dropped). */
 	private static function clean_answers( array $post, $kind ) {
 		$out = array();
@@ -109,6 +123,10 @@ class AJCore_RA_Onboarding {
 		}
 		$out['sos_id']   = preg_replace( '/[^0-9A-Za-z\-]/', '', $out['sos_id'] );
 		$out['mail_state'] = strtoupper( $out['mail_state'] );
+		foreach ( array_keys( self::time_fields() ) as $key ) {
+			$value       = isset( $post[ $key ] ) && is_string( $post[ $key ] ) ? substr( $post[ $key ], 0, 16 ) : '';
+			$out[ $key ] = 'llc' === $kind && preg_match( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/', $value ) ? $value : '';
+		}
 		$members = array();
 		$names   = isset( $post['member_name'] ) && is_array( $post['member_name'] ) ? $post['member_name'] : array();
 		$addrs   = isset( $post['member_address'] ) && is_array( $post['member_address'] ) ? $post['member_address'] : array();
@@ -128,24 +146,33 @@ class AJCore_RA_Onboarding {
 	/** @return string Error message, or '' when the answers are complete enough to save. */
 	private static function validate( array $a, $kind ) {
 		$missing = array();
+		if ( 'llc' === $kind && '' === $a['appt1'] . $a['appt2'] . $a['appt3'] ) {
+			$missing[] = 'a time for your appointment';
+		}
 		if ( '' === $a['signer_name'] ) {
 			$missing[] = 'your name';
+		}
+		if ( 'llc' === $kind ) {
+			// Only what the appointment needs; a mailing address is optional but must be complete (it is saved to Stripe).
+			if ( '' === $a['signer_phone'] ) {
+				$missing[] = 'your mobile phone';
+			}
+			if ( '' !== $a['mail_line1'] && ( '' === $a['mail_city'] || '' === $a['mail_zip'] ) ) {
+				$missing[] = 'the city and ZIP of your mailing address';
+			}
+			return $missing ? 'Please add ' . implode( ', ', $missing ) . '.' : '';
 		}
 		if ( '' === $a['mail_line1'] || '' === $a['mail_city'] || '' === $a['mail_zip'] ) {
 			$missing[] = 'your mailing address';
 		}
-		if ( 'ra' === $kind ) {
-			if ( '' === $a['forming'] ) {
-				$missing[] = 'whether the entity is existing or new';
-			}
-			if ( '' === $a['company_name'] ) {
-				$missing[] = 'the entity name';
-			}
-			if ( 'existing' === $a['forming'] && '' === $a['filing'] ) {
-				$missing[] = 'how the change form will be filed';
-			}
-		} elseif ( '' === $a['name1'] ) {
-			$missing[] = 'the LLC name you want';
+		if ( '' === $a['forming'] ) {
+			$missing[] = 'whether the entity is existing or new';
+		}
+		if ( '' === $a['company_name'] ) {
+			$missing[] = 'the entity name';
+		}
+		if ( 'existing' === $a['forming'] && '' === $a['filing'] ) {
+			$missing[] = 'how the change form will be filed';
 		}
 		if ( ! $a['members'] ) {
 			$missing[] = 'at least one member';
@@ -282,9 +309,11 @@ class AJCore_RA_Onboarding {
 			'sender_key'      => $key,
 			'brand_variants'  => false,
 			'to'              => __( 'Email on the customer record.', 'ajcore-ra' ),
-			'fixed'           => __( 'Sent from AJOps. Always has the Answer Questions button (private link, no login). Lines starting with "- " become the checklist. Tokens: {name}, {site_name}, {phone}.', 'ajcore-ra' ),
-			'default_subject' => $ra ? __( 'Registered agent setup: a few questions', 'ajcore-ra' ) : __( 'LLC setup: a few questions', 'ajcore-ra' ),
-			'default_heading' => $ra ? __( 'Let’s set up your registered agent service', 'ajcore-ra' ) : __( 'Let’s set up your LLC', 'ajcore-ra' ),
+			'fixed'           => $ra
+				? __( 'Sent from AJOps. Always has the Answer Questions button (private link, no login). Lines starting with "- " become the checklist. Tokens: {name}, {site_name}, {phone}.', 'ajcore-ra' )
+				: __( 'Sent from AJOps. Always has the Choose Appointment Times button (private link, no login). Customers without Registered Agent service also get the "separate service" box. Lines starting with "- " become the checklist. Tokens: {name}, {site_name}, {phone}.', 'ajcore-ra' ),
+			'default_subject' => $ra ? __( 'Registered agent setup: a few questions', 'ajcore-ra' ) : __( 'Schedule your LLC setup appointment', 'ajcore-ra' ),
+			'default_heading' => $ra ? __( 'Let’s set up your registered agent service', 'ajcore-ra' ) : __( 'Let’s schedule your LLC setup appointment', 'ajcore-ra' ),
 			'default_body'    => $ra
 				? array(
 					__( 'Hi {name},', 'ajcore-ra' ),
@@ -296,16 +325,49 @@ class AJCore_RA_Onboarding {
 				)
 				: array(
 					__( 'Hi {name},', 'ajcore-ra' ),
-					__( 'Thank you for choosing {site_name} to form your LLC. Please answer a few questions so we can prepare your filing. It takes about five minutes and no login is needed.', 'ajcore-ra' ),
+					__( 'Thank you for choosing {site_name} to form your LLC. The next step is a short appointment to go over your filing. Use the button to send us up to three times that work for you, and we will contact you to confirm one. No login is needed.', 'ajcore-ra' ),
 					__( '- The name you want for the LLC, with two backups', 'ajcore-ra' ),
-					__( '- How many members it has and their names', 'ajcore-ra' ),
-					__( '- Your mailing address', 'ajcore-ra' ),
+					__( '- The full name and mailing address of each member', 'ajcore-ra' ),
+					__( '- Who will be the registered agent', 'ajcore-ra' ),
+					__( '- The company’s mailing address', 'ajcore-ra' ),
 				),
 		);
 	}
 
 	private static function phone() {
 		return class_exists( 'AJCore_RA_VO_Onboarding' ) ? AJCore_RA_VO_Onboarding::PHONE : '';
+	}
+
+	/** True when the customer has Registered Agent service: a subscription, a paid year that has not ended, or a local service. */
+	private static function has_registered_agent( $customer_id ) {
+		$admin = self::admin();
+		if ( ! $admin ) {
+			return false;
+		}
+		$counts = $admin->get_portal_core_subscription_product_counts(); // knows merged customers
+		if ( in_array( $customer_id, array_map( 'strval', (array) ( $counts['registered_agent_subscription_customers'] ?? array() ) ), true ) ) {
+			return true;
+		}
+		$services = $admin->api_get_ops_customer_services( $customer_id );
+		$rows     = array_merge( (array) ( $services['subscriptions'] ?? array() ), (array) ( $services['one_time_services'] ?? array() ) );
+		$kit      = AJCore_Extensions::rest_toolkit();
+		$db       = self::db();
+		$local    = $kit['portal_table']( 'aj_portal_local_services' );
+		if ( $kit['table_exists']( $db, $local ) ) {
+			$rows = array_merge( $rows, (array) $db->get_results( $db->prepare( "SELECT service_name, status, contract_end_date AS service_period_end FROM `{$local}` WHERE local_customer_id = %s", $customer_id ), ARRAY_A ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+		}
+		foreach ( $rows as $row ) {
+			if ( false === stripos( (string) ( $row['service_name'] ?? '' ), 'registered agent' ) || preg_match( '/cancel|expired|ended|refund|fail|void/i', (string) ( $row['status'] ?? '' ) ) ) {
+				continue;
+			}
+			$start = strtotime( (string) ( $row['service_period_start'] ?? '' ) );
+			$end   = strtotime( (string) ( $row['service_period_end'] ?? '' ) );
+			// A one-time purchase can have the same start and end day: that is no real end date.
+			if ( ! $end || $end < 0 || $end >= time() - DAY_IN_SECONDS || ( $start && $end - $start < DAY_IN_SECONDS ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** @return array|WP_Error Assembled email, not sent. */
@@ -334,18 +396,23 @@ class AJCore_RA_Onboarding {
 		$tokens = array( '{name}' => $name, '{site_name}' => $brand['entity_name'], '{phone}' => self::phone() );
 		$subject = ! empty( $settings[ $key . '_subject' ] ) ? sanitize_text_field( (string) $settings[ $key . '_subject' ] ) : $template['default_subject'];
 		$copy    = $kit['copy']( $settings, $key . '_heading', $key . '_body', $template['default_heading'], $template['default_body'], $tokens );
-		$message = $kit['render'](
+		$ra       = 'ra' === $kind;
+		$help     = sprintf( __( 'Text us at %s.', 'ajcore-ra' ), self::phone() );
+		$separate = ! $ra && ! self::has_registered_agent( $customer_id );
+		$message  = $kit['render'](
 			array_merge(
 				array(
 					'kicker'          => $brand['entity_name'],
 					'heading'         => $copy['heading'],
 					'paragraphs'      => $copy['paragraphs'],
-					'info_box_label'  => __( 'Questions?', 'ajcore-ra' ),
-					'info_box_value'  => sprintf( __( 'Text us at %s.', 'ajcore-ra' ), self::phone() ),
+					'info_box_label'  => $separate ? __( 'Registered Agent service is separate', 'ajcore-ra' ) : __( 'Questions?', 'ajcore-ra' ),
+					'info_box_value'  => $separate
+						? __( 'Your LLC Setup purchase does not include our Registered Agent service. North Carolina requires every LLC to have a registered agent with a street address in the state. You can add our service at https://ncllcagents.com/service/ or name someone else who qualifies.', 'ajcore-ra' ) . "\n\n" . __( 'Questions?', 'ajcore-ra' ) . ' ' . $help
+						: $help,
 					'info_box_layout' => 'stacked',
-					'checklist_title' => __( 'What we will ask', 'ajcore-ra' ),
+					'checklist_title' => $ra ? __( 'What we will ask', 'ajcore-ra' ) : __( 'What to have ready', 'ajcore-ra' ),
 					'checklist_items' => $copy['checklist_items'],
-					'cta_text'        => __( 'Answer Questions', 'ajcore-ra' ),
+					'cta_text'        => $ra ? __( 'Answer Questions', 'ajcore-ra' ) : __( 'Choose Appointment Times', 'ajcore-ra' ),
 					'cta_url'         => $url,
 					'fallback_note'   => __( 'If the button does not work, copy and paste this link into your browser:', 'ajcore-ra' ),
 					'footer_note'     => __( 'This link is private to you. Please do not forward it.', 'ajcore-ra' ),
@@ -462,6 +529,10 @@ class AJCore_RA_Onboarding {
 			$add( 'Current registered office', self::current_office( $a ) );
 			$add( 'Filing', $pick( 'filing', 'filing' ) );
 		} else {
+			$times = array_filter( array_map( static function ( $key ) use ( $a ) {
+				return self::time_text( $a[ $key ] ?? '' );
+			}, array_keys( self::time_fields() ) ) );
+			$add( 'Appointment times', implode( ' · ', $times ) );
 			$add( 'LLC name', $a['name1'] ?? '' );
 			$add( 'Backup names', implode( ' · ', array_filter( array( $a['name2'] ?? '', $a['name3'] ?? '' ) ) ) );
 			$add( 'Management', $pick( 'management', 'management' ) );
@@ -724,8 +795,8 @@ class AJCore_RA_Onboarding {
 		<div class="card">
 			<p class="brand"><?php echo esc_html( $link->brand_name ); ?></p>
 			<h1><?php echo esc_html( $title ); ?></h1>
-			<p><?php echo esc_html( $link->customer_name ); ?>, <?php echo $ra ? 'these answers let us prepare your North Carolina registered agent paperwork.' : 'these answers let us prepare your North Carolina Articles of Organization.'; ?></p>
-			<?php if ( $saved && '' === $error ) : ?><p class="ok" role="status">Thank you, we got your answers. We will contact you if anything is missing.</p><?php endif; ?>
+			<p><?php echo esc_html( $link->customer_name ); ?>, <?php echo $ra ? 'these answers let us prepare your North Carolina registered agent paperwork.' : 'send us up to three times that work for you and we will contact you to confirm one. We also need your name and mobile phone. Answer what you can of the rest and we will go over it at your appointment.'; ?></p>
+			<?php if ( $saved && '' === $error ) : ?><p class="ok" role="status"><?php echo $ra ? 'Thank you, we got your answers. We will contact you if anything is missing.' : 'Thank you, we got your times. We will contact you to confirm your appointment.'; ?></p><?php endif; ?>
 			<?php if ( '' !== $error ) : ?><p class="error" role="alert"><?php echo esc_html( $error ); ?></p><?php endif; ?>
 			<p class="status"><span id="saved-state"><?php echo esc_html( $status ); ?></span></p>
 			<p class="help"><b>Questions?</b> Text us at <?php echo self::phone_link(); // phpcs:ignore WordPress.Security.EscapeOutput ?>.</p>
@@ -743,9 +814,16 @@ class AJCore_RA_Onboarding {
 				</section>
 			<?php else : ?>
 				<section class="card">
+					<?php echo $h2( 'Appointment times' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+					<p class="hint">Eastern time. Your appointment is set once we confirm it with you.</p>
+					<?php foreach ( self::time_fields() as $key => $label ) : ?>
+						<label class="field"><?php echo esc_html( $label ); ?><input type="datetime-local" name="<?php echo esc_attr( $key ); ?>" value="<?php echo esc_attr( (string) ( $a[ $key ] ?? '' ) ); ?>"<?php echo 'appt1' === $key ? ' required' : ''; ?>></label>
+					<?php endforeach; ?>
+				</section>
+				<section class="card">
 					<?php echo $h2( 'LLC name' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 					<p class="hint">It must end with LLC, L.L.C. or Limited Liability Company. We check that it is available before filing.</p>
-					<?php echo self::input( 'name1', 'First choice', $a, 'required' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+					<?php echo self::input( 'name1', 'First choice', $a ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 					<?php echo self::input( 'name2', 'Backup 1', $a ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 					<?php echo self::input( 'name3', 'Backup 2', $a ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 					<?php echo self::input( 'purpose', 'What the business does (optional)', $a ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
@@ -787,22 +865,22 @@ class AJCore_RA_Onboarding {
 				</section>
 			<?php endif; ?>
 			<section class="card">
-				<?php echo $h2( 'Who signs', 'num' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+				<?php echo $h2( $ra ? 'Who signs' : 'Your contact details', 'num' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 				<div class="row">
 					<?php echo self::input( 'signer_name', 'Your full name', $a, 'required' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 					<?php echo self::select( 'title', 'Your title', $a ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 				</div>
-				<?php echo self::input( 'signer_phone', 'Mobile phone', $a, 'inputmode="tel"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+				<?php echo self::input( 'signer_phone', 'Mobile phone', $a, ( $ra ? '' : 'required ' ) . 'inputmode="tel"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 			</section>
 			<section class="card">
 				<?php echo $h2( 'Company mailing address', 'num' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 				<p class="hint">Where the company receives mail. It can be different from the registered office.</p>
-				<?php echo self::input( 'mail_line1', 'Street address', $a, 'required autocomplete="address-line1"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+				<?php echo self::input( 'mail_line1', 'Street address', $a, ( $ra ? 'required ' : '' ) . 'autocomplete="address-line1"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 				<?php echo self::input( 'mail_line2', 'Suite, unit or PMB (optional)', $a, 'autocomplete="address-line2"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 				<div class="row">
-					<?php echo self::input( 'mail_city', 'City', $a, 'required autocomplete="address-level2"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+					<?php echo self::input( 'mail_city', 'City', $a, ( $ra ? 'required ' : '' ) . 'autocomplete="address-level2"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 					<?php echo self::input( 'mail_state', 'State', $a, 'maxlength="2" autocomplete="address-level1"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
-					<?php echo self::input( 'mail_zip', 'ZIP', $a, 'required inputmode="numeric" autocomplete="postal-code"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+					<?php echo self::input( 'mail_zip', 'ZIP', $a, ( $ra ? 'required ' : '' ) . 'inputmode="numeric" autocomplete="postal-code"' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
 				</div>
 			</section>
 			<?php if ( $ra ) : ?>
@@ -896,7 +974,7 @@ h1{font-size:24px;line-height:1.3;margin:0 0 8px}h2{font-size:18px;margin:0 0 10
 .field{display:block;font-weight:600;font-size:15px;margin-bottom:12px}
 .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 12px}
 .member{padding-top:4px;border-top:1px dashed #e5e7eb}
-input[type=text],select,textarea{display:block;width:100%;margin-top:4px;padding:10px;font:inherit;font-weight:400;border:1px solid #9ca3af;border-radius:8px;background:#fff}
+input[type=text],input[type=datetime-local],select,textarea{display:block;width:100%;margin-top:4px;padding:10px;font:inherit;font-weight:400;border:1px solid #9ca3af;border-radius:8px;background:#fff}
 button{width:100%;min-height:50px;font:inherit;font-weight:600;border:0;border-radius:8px;background:#15803d;color:#fff;cursor:pointer}
 </style>
 </head>

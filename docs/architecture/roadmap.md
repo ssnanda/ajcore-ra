@@ -126,6 +126,7 @@ Not chosen: putting invoices in the Purchases pipeline. Purchases keeps its own 
 61. [x] Staff panel "Onboarding Answers" on the AJOps customer page; "We file: invoice filing fee" badge when the customer wants us to file (2026-12-23, untested).
 62. [ ] NC change of registered agent PDF as an E-Sign template: place `{{onboarding.*}}` boxes once in the template editor, signers Client + Registered Agent. Signed copy already goes to the customer's Files and email.
 63. [ ] LLC Setup: fill the NC Articles of Organization from the answers (collect only for now).
+77. [x] **Onboard LLC Setup** is now **LLC Setup Appointment**: the email asks for up to three appointment times (same link and saved answers; only times and contact details are required), and customers without Registered Agent get a "separate service" box. The button also shows for one-time LLC Setup purchases, AJOps and AJOpsiOS (2026-12-29, untested).
 
 ## Tenants: overdue rent
 
