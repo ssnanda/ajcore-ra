@@ -228,6 +228,7 @@ class AJCore_RA_Compliance_Reminders {
 			INNER JOIN `{$t_entities}` e ON e.id = f.entity_id AND e.entity_status = 'active'
 			LEFT JOIN `{$t_customers}` c ON c.stripe_customer_id = e.stripe_customer_id
 			WHERE f.status = 'pending' AND f.client_completed = 0 AND f.due_date <= %s
+			AND NOT (" . AJCore_RA_Customer_Merge::sql_is_merged( 'e.stripe_customer_id' ) . ")
 			ORDER BY f.due_date ASC
 			LIMIT 500",
 			$horizon

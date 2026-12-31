@@ -165,6 +165,7 @@ class AJCore_RA_VO_Onboarding {
 
 	/** Writes the given columns of the customer's Mailbox / VO Profile, creating the profile when there is none. */
 	private static function update_profile( $customer_id, callable $changes ) {
+		$customer_id = AJCore_RA_Customer_Merge::primary( $customer_id );
 		$kit   = AJCore_Extensions::rest_toolkit();
 		$db    = self::db();
 		$table = $kit['portal_table']( 'aj_portal_customer_profiles' );

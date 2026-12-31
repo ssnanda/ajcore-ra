@@ -129,11 +129,11 @@ class AJCore_RA_Compliance_Tasks {
 		$where_mapped = $mapped ? ' OR f.id IN (' . implode( ',', $mapped ) . ')' : '';
 		$rows         = $pdb->get_results( $pdb->prepare(
 			"SELECT f.id, f.entity_id, f.period_year, f.due_date, f.status, f.client_completed,
-				e.stripe_customer_id, e.entity_name, e.entity_status
+				e.stripe_customer_id, e.entity_name, IF(" . AJCore_RA_Customer_Merge::sql_is_merged( 'e.stripe_customer_id' ) . ", 'inactive', e.entity_status) AS entity_status
 			FROM `{$t_f}` f
 			INNER JOIN `{$t_e}` e ON e.id = f.entity_id
 			WHERE e.stripe_customer_id <> ''
-			AND ( ( f.status = 'pending' AND e.entity_status = 'active' AND f.due_date <= %s ){$where_mapped} )
+			AND ( ( f.status = 'pending' AND e.entity_status = 'active' AND NOT (" . AJCore_RA_Customer_Merge::sql_is_merged( 'e.stripe_customer_id' ) . ") AND f.due_date <= %s ){$where_mapped} )
 			LIMIT 1000",
 			$horizon
 		) );

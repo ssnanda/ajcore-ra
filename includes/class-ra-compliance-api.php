@@ -327,8 +327,8 @@ class AJCore_RA_Compliance_API {
 		$customers = $pdb->get_results( "SELECT stripe_customer_id, name, email, metadata FROM `{$t_customers}` WHERE ( portal_status IS NULL OR portal_status <> 'archived' )" . ( $joined_only ? " AND ( name LIKE '%&&%' OR metadata LIKE '%&&%' )" : '' ) );
 		foreach ( (array) $customers as $c ) {
 			$cid = (string) $c->stripe_customer_id;
-			if ( '' === $cid ) {
-				continue;
+			if ( '' === $cid || AJCore_RA_Customer_Merge::primary( $cid ) !== $cid ) {
+				continue; // merged duplicates: the primary customer has the record
 			}
 
 			$business = '';
@@ -550,7 +550,7 @@ class AJCore_RA_Compliance_API {
 		$status_filter  = in_array( $status_filter, $valid_derived, true ) ? $status_filter : '';
 		$entity_status  = in_array( $entity_status, $this->get_compliance_valid_entity_statuses(), true ) ? $entity_status : '';
 
-		$where  = '1=1';
+		$where  = 'NOT (' . AJCore_RA_Customer_Merge::sql_is_merged( 'e.stripe_customer_id' ) . ')';
 		$params = array();
 		if ( '' !== $entity_status ) {
 			$where   .= ' AND e.entity_status = %s';
